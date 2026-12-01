@@ -4,9 +4,9 @@ A shard is the encoded inner chunks in chunk order, then an index with one
 (offset, length) pair of little-endian uint64 per chunk slot, then the CRC-32C
 of the index as a little-endian uint32. A slot that holds no chunk reads
 (2^64 - 1, 2^64 - 1). Every chunk is the little-endian bytes of its rows,
-compressed with Zstd and no frame checksum. These are the bytes that zarr
-writes for an array with the sharding codec over the bytes and zstd codecs,
-the crc32c index codec, and the index at the end.
+compressed with Zstd and no frame checksum, or with Blosc. These are the bytes
+that zarr writes for an array with the sharding codec over the bytes codec and
+the zstd or blosc codec, the crc32c index codec, and the index at the end.
 
 The chunks of a shard arrive in order, so a shard file grows by one chunk at a
 time and an array holds one partial chunk in memory.
@@ -22,6 +22,7 @@ from typing import Literal, Protocol
 import google_crc32c
 import numpy as np
 import numpy.typing as npt
+from numcodecs.blosc import Blosc
 from numcodecs.zstd import Zstd
 
 from timeseries_zarr.constants import ENCODE_GROUP_BYTES
@@ -185,13 +186,46 @@ class BatchedShardSink:
 class ChunkCodec:
     """The compression of every inner chunk of an array.
 
+    A zstd chunk has no frame checksum. A blosc chunk uses bitshuffle, the
+    automatic block size, and a typesize equal to the item size.
+
     Attributes:
         name: The compression codec that follows the bytes codec.
         level: The compression level of the codec.
+        cname: The compressor inside blosc, None for zstd.
     """
 
-    name: Literal["zstd"]
+    name: Literal["zstd", "blosc"]
     level: int
+    cname: Literal["zstd", "lz4"] | None = None
+
+    def __post_init__(self) -> None:
+        """Raise unless cname is set exactly for blosc.
+
+        Raises:
+            ValueError: A blosc codec has no cname, or a zstd codec has one.
+        """
+        if (self.name == "blosc") != (self.cname is not None):
+            raise ValueError(
+                f"cname must be zstd or lz4 for blosc and None for zstd, got "
+                f"{self.cname!r} for {self.name}"
+            )
+
+    def encoder(self, itemsize: int) -> Zstd | Blosc:
+        """Return the numcodecs codec that encodes a chunk of this codec.
+
+        Args:
+            itemsize: The bytes of one element of the array.
+        """
+        if self.name == "zstd":
+            return Zstd(level=self.level, checksum=False)
+        return Blosc(
+            self.cname,
+            self.level,
+            Blosc.BITSHUFFLE,
+            blocksize=0,
+            typesize=itemsize,
+        )
 
 
 @dataclass(frozen=True)
@@ -228,7 +262,7 @@ class ShardLayout:
 
 
 class ChunkEncoder:
-    """Encodes the rows of one inner chunk as the bytes codec then Zstd."""
+    """Encodes one inner chunk as the bytes codec then its compression."""
 
     def __init__(self, layout: ShardLayout) -> None:
         """Build the encoder of an array.
@@ -239,7 +273,7 @@ class ChunkEncoder:
         self._chunk_shape = (layout.chunk_rows, *layout.trailing_shape)
         self._dtype = layout.dtype.newbyteorder("<")
         self._fill_value = layout.fill_value
-        self._zstd = Zstd(level=layout.codec.level, checksum=False)
+        self._codec = layout.codec.encoder(self._dtype.itemsize)
 
     def encode(self, rows: npt.NDArray[np.generic]) -> bytes:
         """Return the stored bytes of one chunk.
@@ -267,7 +301,7 @@ class ChunkEncoder:
             padded[: rows.shape[0]] = rows
             rows = padded
         return bytes(
-            self._zstd.encode(np.ascontiguousarray(rows, dtype=self._dtype))
+            self._codec.encode(np.ascontiguousarray(rows, dtype=self._dtype))
         )
 
 

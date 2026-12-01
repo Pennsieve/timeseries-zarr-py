@@ -189,6 +189,31 @@ def test_create_array_uses_zstd_at_level(tmp_path):
     )
 
 
+@pytest.mark.parametrize("cname", ["zstd", "lz4"])
+@pytest.mark.parametrize("dtype", [np.float32, np.uint32, np.int64, np.uint8])
+def test_blosc_arrays_declare_a_bitshuffle_chain_with_the_item_size(
+    tmp_path, cname, dtype
+):
+    path = tmp_path / "bundle"
+    codec = ChunkCodec("blosc", 3, cname)
+    create_array(open_group(path), "a", (10,), dtype, (5,), (10,), {}, codec)
+    created = json.loads((path / "a" / "zarr.json").read_text())
+    metadata = array_metadata((10,), dtype, (5,), (10,), codec, {})
+    declared = json.loads(json.dumps(metadata.to_dict()))
+    chain = created["codecs"][0]["configuration"]["codecs"]
+    assert chain[1] == {
+        "name": "blosc",
+        "configuration": {
+            "typesize": np.dtype(dtype).itemsize,
+            "cname": cname,
+            "clevel": 3,
+            "shuffle": "bitshuffle",
+            "blocksize": 0,
+        },
+    }
+    assert declared["codecs"] == created["codecs"]
+
+
 def _inner_bytes_codec(document):
     sharding = document["codecs"][0]
     assert sharding["name"] == "sharding_indexed"
@@ -1193,7 +1218,7 @@ def sharded_array(tmp_path, shape=(1000,), dtype=np.float32, name="raw", **kw):
     chunks = kw.pop("chunks", (64, *shape[1:]))
     shards = kw.pop("shards", (256, *shape[1:]))
     group = open_group(tmp_path / "bundle")
-    codec = ChunkCodec("zstd", kw.pop("level", 3))
+    codec = kw.pop("codec", None) or ChunkCodec("zstd", kw.pop("level", 3))
     return create_array(group, name, shape, dtype, chunks, shards, {}, codec)
 
 
@@ -1652,7 +1677,7 @@ def random_values(length, dtype, trailing=(), seed=0):
     return raw.view(dtype).reshape(length, *trailing)
 
 
-def filled_array(tmp_path, length, dtype=np.float32, trailing=(), seed=0):
+def filled_array(tmp_path, length, dtype=np.float32, trailing=(), seed=0, **kw):
     """Write random rows into a sharded array in a local store and return it."""
     values = random_values(length, dtype, trailing, seed)
     shape = (length, *trailing)
@@ -1662,6 +1687,7 @@ def filled_array(tmp_path, length, dtype=np.float32, trailing=(), seed=0):
         dtype,
         chunks=(CHUNK_ROWS, *trailing),
         shards=(SHARD_ROWS, *trailing),
+        **kw,
     )
     array[:] = values
     return array
@@ -1779,8 +1805,8 @@ def test_read_layout_returns_none_for_a_big_endian_dtype(tmp_path, monkeypatch):
     array = sharded_array(tmp_path)
     check_chain = zarr_io._check_chain
 
-    def big_endian(checked):
-        chain = check_chain(checked)
+    def big_endian(checked, **kwargs):
+        chain = check_chain(checked, **kwargs)
         return chain._replace(dtype=np.dtype(">f4"))
 
     monkeypatch.setattr(zarr_io, "_check_chain", big_endian)
@@ -1815,15 +1841,23 @@ def _foreign_gzip(tmp_path):
     )
 
 
-def _foreign_blosc(tmp_path):
+def _foreign_blosc(tmp_path, **options):
     return open_group(tmp_path / "blosc").create_array(
         name="raw",
         shape=(1000,),
         chunks=(64,),
         shards=(256,),
         dtype=np.float32,
-        compressors=BloscCodec(),
+        compressors=BloscCodec(**options),
     )
+
+
+def _foreign_blosc_typesize(tmp_path):
+    return _foreign_blosc(tmp_path, typesize=1, cname="zstd")
+
+
+def _foreign_blosc_zlib(tmp_path):
+    return _foreign_blosc(tmp_path, cname="zlib")
 
 
 def _foreign_index_at_start(tmp_path):
@@ -1879,7 +1913,8 @@ FOREIGN_ARRAYS = [
     pytest.param(_foreign_v2, id="v2"),
     pytest.param(_foreign_unsharded, id="no-sharding"),
     pytest.param(_foreign_gzip, id="gzip"),
-    pytest.param(_foreign_blosc, id="blosc"),
+    pytest.param(_foreign_blosc_typesize, id="blosc-typesize"),
+    pytest.param(_foreign_blosc_zlib, id="blosc-zlib"),
     pytest.param(_foreign_index_at_start, id="index-at-start"),
     pytest.param(_foreign_index_without_checksum, id="index-without-checksum"),
     pytest.param(_foreign_big_endian, id="big-endian"),
@@ -1936,6 +1971,73 @@ def test_read_rows_matches_zarr_on_edge_windows(
             zarr_rows(array, start, stop),
             f"rows [{start}, {stop})",
         )
+
+
+BLOSC_CHAINS = [
+    pytest.param(ChunkCodec("blosc", 3, "zstd"), id="blosc-zstd"),
+    pytest.param(ChunkCodec("blosc", 5, "lz4"), id="blosc-lz4"),
+]
+
+
+@pytest.mark.parametrize("codec", BLOSC_CHAINS)
+@pytest.mark.parametrize(
+    ("dtype", "trailing"),
+    [(np.float32, ()), (np.float32, (2,)), (np.uint32, ()), (np.int64, ())],
+)
+def test_read_rows_matches_zarr_for_blosc_chunks_that_zarr_wrote(
+    codec, dtype, trailing, tmp_path
+):
+    length = 3 * SHARD_ROWS + CHUNK_ROWS // 2
+    array = filled_array(tmp_path, length, dtype, trailing, codec=codec)
+    assert read_layout(array).codec == codec
+    for start, stop in edge_windows(length):
+        assert_same(
+            read_rows(array, start, stop),
+            zarr_rows(array, start, stop),
+            f"rows [{start}, {stop})",
+        )
+
+
+@pytest.mark.parametrize("codec", BLOSC_CHAINS)
+def test_read_rows_reads_blosc_chunks_that_the_array_writer_wrote(
+    codec, tmp_path
+):
+    length = 2 * SHARD_ROWS + 30
+    values = random_values(length, np.float32, (), seed=3)
+    array = sharded_array(
+        tmp_path,
+        (length,),
+        chunks=(CHUNK_ROWS,),
+        shards=(SHARD_ROWS,),
+        codec=codec,
+    )
+    writer = ArrayWriter(shard_layout(array))
+    writer.push(values)
+    writer.finish()
+    reopened = zarr.open_array(LocalStore(tmp_path / "bundle"), path="raw")
+    assert_same(read_rows(reopened, 0, length), values)
+    assert_same(zarr_rows(reopened, 0, length), values)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"shuffle": "shuffle"}, {"shuffle": "noshuffle", "blocksize": 64}],
+)
+def test_read_rows_reads_blosc_chunks_of_another_shuffle_directly(
+    options, tmp_path
+):
+    array = _foreign_blosc(tmp_path, typesize=4, cname="zstd", **options)
+    values = random_values(1000, np.float32, (), seed=5)
+    array[:] = values
+    assert read_layout(array) is not None
+    assert_same(read_rows(array, 100, 900), values[100:900])
+    with pytest.raises(ValueError, match="inner codecs must be"):
+        shard_layout(array)
+
+
+def test_read_layout_reads_blosc_that_declares_no_typesize(tmp_path):
+    array = _foreign_blosc(tmp_path, cname="lz4")
+    assert read_layout(array).codec == ChunkCodec("blosc", 5, "lz4")
 
 
 def test_read_rows_returns_an_empty_window_without_a_request(tmp_path):

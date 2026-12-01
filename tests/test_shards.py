@@ -606,6 +606,60 @@ def test_shards_equal_the_bytes_zarr_writes_at_each_zstd_level(tmp_path, level):
     )
 
 
+BLOSC_CODECS = [
+    pytest.param(ChunkCodec("blosc", 3, "zstd"), id="blosc-zstd"),
+    pytest.param(ChunkCodec("blosc", 5, "lz4"), id="blosc-lz4"),
+]
+BLOSC_CASES = [
+    pytest.param(np.float32, (), id="float32"),
+    pytest.param(np.uint32, (), id="uint32"),
+    pytest.param(np.int64, (), id="int64"),
+    pytest.param(np.uint8, (), id="uint8"),
+    pytest.param(np.float32, (2,), id="float32-by-2"),
+    pytest.param(np.int64, (3,), id="int64-by-3"),
+    pytest.param(np.uint8, (2,), id="uint8-by-2"),
+]
+
+
+@pytest.mark.parametrize("codec", BLOSC_CODECS)
+@pytest.mark.parametrize(("dtype", "trailing"), BLOSC_CASES)
+def test_shards_equal_the_bytes_zarr_writes_with_blosc(
+    tmp_path, codec, dtype, trailing
+):
+    length = SHARD_ROWS + CHUNK_ROWS + 5
+    values = make_values(length, dtype, trailing)
+    group = open_group(tmp_path / "zarr")
+    array = create_array(
+        group,
+        "a",
+        (length, *trailing),
+        dtype,
+        (CHUNK_ROWS, *trailing),
+        (SHARD_ROWS, *trailing),
+        {},
+        codec,
+    )
+    array[:] = values
+    writer = ArrayWriter(
+        file_layout(tmp_path / "ours" / "a", length, dtype, trailing, codec)
+    )
+    writer.push(values)
+    writer.finish()
+    assert shard_files(tmp_path / "ours" / "a") == shard_files(
+        tmp_path / "zarr" / "a"
+    )
+
+
+def test_a_blosc_codec_without_a_compressor_name_is_rejected():
+    with pytest.raises(ValueError, match="cname must be zstd or lz4"):
+        ChunkCodec("blosc", 3)
+
+
+def test_a_zstd_codec_with_a_compressor_name_is_rejected():
+    with pytest.raises(ValueError, match="cname must be zstd or lz4"):
+        ChunkCodec("zstd", 3, "zstd")
+
+
 def test_shards_equal_the_bytes_zarr_writes_for_nan_and_infinity(tmp_path):
     length = SHARD_ROWS + 50
     values = make_values(length)

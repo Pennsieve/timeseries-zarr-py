@@ -14,7 +14,7 @@ import zarr
 from zarr import Array, Group
 from zarr.abc.store import RangeByteRequest, Store, SuffixByteRequest
 from zarr.buffer import default_buffer_prototype
-from zarr.codecs import BytesCodec, Crc32cCodec, ShardingCodec
+from zarr.codecs import BloscCodec, BytesCodec, Crc32cCodec, ShardingCodec
 from zarr.codecs.zstd import ZstdCodec
 from zarr.core.array import AsyncArray
 from zarr.core.chunk_key_encodings import DefaultChunkKeyEncoding
@@ -65,6 +65,7 @@ class ReadLayout:
     Attributes:
         path: The path of the array in its store.
         dtype: The element type.
+        codec: The compression of every inner chunk.
         chunk_rows: The rows of one inner chunk.
         chunks_per_shard: The chunk slots of one shard.
         trailing_shape: The shape of one row.
@@ -76,6 +77,7 @@ class ReadLayout:
 
     path: str
     dtype: np.dtype[Any]
+    codec: ChunkCodec
     chunk_rows: int
     chunks_per_shard: int
     trailing_shape: tuple[int, ...]
@@ -168,12 +170,27 @@ def create_array(
         dtype=dtype,
         chunks=chunk_shape,
         shards=shard_shape,
-        compressors=ZstdCodec(level=codec.level),
+        compressors=_compressor_metadata(codec, np.dtype(dtype).itemsize),
         serializer=BytesCodec(endian="little"),
         attributes=cast("dict[str, JSON]", attrs),
         fill_value=float("nan") if is_float else 0,
         dimension_names=dimension_names,
         config={"write_empty_chunks": True},
+    )
+
+
+def _compressor_metadata(
+    codec: ChunkCodec, itemsize: int
+) -> ZstdCodec | BloscCodec:
+    """Return the zarr codec that declares the chunk codec in array metadata."""
+    if codec.cname is None:
+        return ZstdCodec(level=codec.level)
+    return BloscCodec(
+        typesize=itemsize,
+        cname=codec.cname,
+        clevel=codec.level,
+        shuffle="bitshuffle",
+        blocksize=0,
     )
 
 
@@ -200,7 +217,7 @@ def array_metadata(
     *,
     dimension_names: Sequence[str | None] | None = None,
 ) -> ArrayV3Metadata:
-    """Return the metadata of a sharded v3 array with Zstd-compressed chunks.
+    """Return the metadata of a sharded v3 array with compressed chunks.
 
     The metadata stores to the same zarr.json as create_array. The fill value
     follows the rule of create_array: NaN for a float dtype and 0 for any other.
@@ -237,7 +254,7 @@ def array_metadata(
                 chunk_shape=chunk_shape,
                 codecs=[
                     BytesCodec(endian="little"),
-                    ZstdCodec(level=codec.level),
+                    _compressor_metadata(codec, numpy_dtype.itemsize),
                 ],
             )
         ],
@@ -296,10 +313,12 @@ def shard_layout(array: Array[Any]) -> ShardLayout:
     """Return the layout that the shard writer needs to write array.
 
     The shard writer encodes one codec chain: the sharding codec over the bytes
-    codec (little-endian) then the zstd codec with no frame checksum, with the
-    bytes and crc32c codecs for the index and the index at the end of the
-    shard. Axes after the first are not chunked. The sink of a shard writes the
-    file under the root of a LocalStore, and calls set on any other store.
+    codec (little-endian) then either the zstd codec with no frame checksum or
+    the blosc codec with cname zstd or lz4, bitshuffle, block size 0, and a
+    typesize equal to the item size. The index uses the bytes and crc32c codecs
+    and sits at the end of the shard. Axes after the first are not chunked.
+    The sink of a shard writes the file under the root of a LocalStore, and
+    calls set on any other store.
 
     Args:
         array: A v3 array in a writable store.
@@ -309,7 +328,7 @@ def shard_layout(array: Array[Any]) -> ShardLayout:
             codec chain is not the chain above, or if an axis after the first
             is split into several chunks or shards.
     """
-    chain = _check_chain(array)
+    chain = _check_chain(array, writer=True)
     metadata = chain.metadata
     store = array.store_path.store
     if store.read_only:
@@ -351,11 +370,17 @@ class _Chain(NamedTuple):
     chunks_per_shard: int
 
 
-def _check_chain(array: Array[Any]) -> _Chain:
+def _check_chain(array: Array[Any], *, writer: bool) -> _Chain:
     """Return the facts of array when it holds the chain shards.py writes.
 
     The chain is v3 metadata and the codecs that _chunk_codec checks, with whole
     rows in every chunk and shard.
+
+    Args:
+        array: The array to check.
+        writer: Whether the shard writer will encode the array. A reader
+            accepts any blosc shuffle and block size, and a writer needs
+            bitshuffle and block size 0.
 
     Raises:
         ValueError: If the array is not that chain.
@@ -367,7 +392,7 @@ def _check_chain(array: Array[Any]) -> _Chain:
             f"{metadata.zarr_format}"
         )
     dtype = np.dtype(array.dtype)
-    codec = _chunk_codec(array.path, metadata, dtype)
+    codec = _chunk_codec(array.path, metadata, dtype, writer=writer)
     chunks = array.chunks
     shards = array.shards
     if shards is None or not (chunks[1:] == shards[1:] == array.shape[1:]):
@@ -379,7 +404,7 @@ def _check_chain(array: Array[Any]) -> _Chain:
 
 
 def _chunk_codec(
-    path: str, metadata: ArrayV3Metadata, dtype: np.dtype[Any]
+    path: str, metadata: ArrayV3Metadata, dtype: np.dtype[Any], *, writer: bool
 ) -> ChunkCodec:
     """Return the chunk codec of the chain that shard_layout encodes.
 
@@ -394,17 +419,35 @@ def _chunk_codec(
             raise ValueError(f"{found}; expected one sharding_indexed codec")
     # A one-byte dtype has no byte order, and zarr stores None for it.
     endians = ("little", None) if dtype.itemsize == 1 else ("little",)
+    inner = (
+        "bytes (little-endian) then zstd without a checksum, or bytes "
+        "(little-endian) then blosc with cname zstd or lz4 and a typesize "
+        f"of {dtype.itemsize}"
+        + (", bitshuffle, and block size 0" if writer else "")
+    )
     match sharding.codecs:
         case (
             BytesCodec(endian=endian),
             ZstdCodec(level=level, checksum=False),
         ) if endian in endians:
-            pass
+            codec = ChunkCodec("zstd", int(level))
+        case (
+            BytesCodec(endian=endian),
+            BloscCodec(
+                typesize=typesize,
+                cname="zstd" | "lz4" as cname,
+                clevel=level,
+                shuffle=shuffle,
+                blocksize=blocksize,
+            ),
+        ) if (
+            endian in endians
+            and typesize == dtype.itemsize
+            and (not writer or (shuffle == "bitshuffle" and blocksize == 0))
+        ):
+            codec = ChunkCodec("blosc", int(level), cname)
         case _:
-            raise ValueError(
-                f"{found}; the inner codecs must be bytes (little-endian) "
-                "then zstd without a checksum"
-            )
+            raise ValueError(f"{found}; the inner codecs must be {inner}")
     match sharding.index_codecs:
         case (BytesCodec(endian="little"), Crc32cCodec()):
             pass
@@ -418,14 +461,15 @@ def _chunk_codec(
             f"{found}; the index location must be end, got "
             f"{sharding.index_location}"
         )
-    return ChunkCodec("zstd", int(level))
+    return codec
 
 
 def read_layout(array: Array[Any]) -> ReadLayout | None:
     """Return the layout that read_rows needs to decode array, or None.
 
     An array has a layout when it holds the chain that shard_layout writes and
-    its dtype is little-endian. The store may be read-only.
+    its dtype is little-endian. A blosc chunk may use any shuffle and block
+    size. The store may be read-only.
 
     Args:
         array: The array to read.
@@ -435,7 +479,7 @@ def read_layout(array: Array[Any]) -> ReadLayout | None:
         reads through zarr.
     """
     try:
-        chain = _check_chain(array)
+        chain = _check_chain(array, writer=False)
     except ValueError:
         return None
     if chain.dtype != chain.dtype.newbyteorder("<"):
@@ -449,6 +493,7 @@ def read_layout(array: Array[Any]) -> ReadLayout | None:
     return ReadLayout(
         path=array.path,
         dtype=chain.dtype,
+        codec=chain.codec,
         chunk_rows=chain.chunk_rows,
         chunks_per_shard=chain.chunks_per_shard,
         trailing_shape=array.shape[1:],
@@ -821,6 +866,7 @@ def _decode_direct(fetch: RowsFetch) -> npt.NDArray[Any]:
             chunk_rows,
             layout.path,
             shard,
+            codec=layout.codec.name,
         )
     return out[plan.start - plan.first_row : plan.stop - plan.first_row]
 
