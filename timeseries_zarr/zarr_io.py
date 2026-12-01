@@ -28,11 +28,11 @@ from zarr.storage._common import make_store_path
 
 from timeseries_zarr.constants import SHARD_INDEX_CACHE_BYTES
 from timeseries_zarr.extras import missing_extra_message
+from timeseries_zarr.read_plan import ShardPlan, plan_shard
 from timeseries_zarr.shard_read import (
-    ShardIndex,
+    ShardCoordinates,
     ShardIndexCache,
-    chunk_span,
-    decode_chunks,
+    decode_chunk,
     parse_index,
 )
 from timeseries_zarr.shards import (
@@ -62,17 +62,30 @@ _SHARD_INDEXES = ShardIndexCache(SHARD_INDEX_CACHE_BYTES)
 class ReadLayout:
     """How read_rows decodes the shards of an array itself.
 
+    An array with a channel axis has chunks or shards that split axis 1. Its
+    index lists the chunks of a shard in slot-major order: the chunk at row
+    slot s and chunk column k has entry s * column_slots + k. Any other array
+    has one chunk column and column_slots 1.
+
     Attributes:
         path: The path of the array in its store.
         dtype: The element type.
         codec: The compression of every inner chunk.
         chunk_rows: The rows of one inner chunk.
-        chunks_per_shard: The chunk slots of one shard.
-        trailing_shape: The shape of one row.
+        chunks_per_shard: The row slots of one shard.
+        trailing_shape: The shape of one row, or with a channel axis, of one
+            row of one channel.
         length: The rows of the array.
         fill_value: The value of a row that no chunk holds.
-        shard_path: The store path of the shard object with a given number
-            along axis 0.
+        shard_path: The store path of the shard object at given shard
+            coordinates. The coordinates are the shard number along axis 0,
+            then with a channel axis the shard number along axis 1.
+        channel_axis: Whether axis 1 is a channel axis that chunks or shards
+            split.
+        columns: The length of the channel axis, or 1 without one.
+        chunk_columns: The channels of one inner chunk, or 1 without a
+            channel axis.
+        column_slots: The chunk columns of one shard.
     """
 
     path: str
@@ -83,7 +96,11 @@ class ReadLayout:
     trailing_shape: tuple[int, ...]
     length: int
     fill_value: Any
-    shard_path: Callable[[int], StorePath]
+    shard_path: Callable[[ShardCoordinates], StorePath]
+    channel_axis: bool = False
+    columns: int = 1
+    chunk_columns: int = 1
+    column_slots: int = 1
 
 
 def open_group(path: Path, attrs: dict[str, object] | None = None) -> Group:
@@ -381,13 +398,17 @@ class _Chain(NamedTuple):
 
 
 def _check_chain(
-    array: Array[Any], *, writer: bool, column: int | None = None
+    array: Array[Any],
+    *,
+    writer: bool,
+    column: int | None = None,
+    split_channels: bool = False,
 ) -> _Chain:
     """Return the facts of array when it holds the chain shards.py writes.
 
     The chain is v3 metadata and the codecs that _chunk_codec checks. Every
     chunk and shard holds whole rows, or with a column, one channel of whole
-    rows.
+    rows, or with split_channels, any run of channels of whole rows.
 
     Args:
         array: The array to check.
@@ -396,6 +417,8 @@ def _check_chain(
             bitshuffle and block size 0.
         column: The column the shard writer will write, or None to check for
             whole rows.
+        split_channels: Whether chunks and shards may split axis 1 into any
+            runs of channels. Ignored with a column.
 
     Raises:
         ValueError: If the array is not that chain.
@@ -411,7 +434,18 @@ def _check_chain(
     chunks = array.chunks
     shards = array.shards
     shape = array.shape
-    if column is None:
+    if column is None and split_channels:
+        if (
+            shards is None
+            or not shape[1:]
+            or not chunks[2:] == shards[2:] == shape[2:]
+        ):
+            raise ValueError(
+                f"{array.path} must hold whole rows after axis 1 in every "
+                f"chunk and shard, got shape {shape}, chunks {chunks}, "
+                f"shards {shards}"
+            )
+    elif column is None:
         if shards is None or not (chunks[1:] == shards[1:] == shape[1:]):
             raise ValueError(
                 f"{array.path} must hold whole rows in every chunk and shard, "
@@ -502,7 +536,8 @@ def read_layout(array: Array[Any]) -> ReadLayout | None:
     """Return the layout that read_rows needs to decode array, or None.
 
     An array has a layout when it holds the chain that shard_layout writes and
-    its dtype is little-endian. A blosc chunk may use any shuffle and block
+    its dtype is little-endian. Its chunks and shards hold whole rows or, from
+    axis 2 on, whole trailing axes. A blosc chunk may use any shuffle and block
     size. The store may be read-only.
 
     Args:
@@ -512,28 +547,39 @@ def read_layout(array: Array[Any]) -> ReadLayout | None:
         The layout, or None when the array is anything else. The array then
         reads through zarr.
     """
+    channel_axis = False
     try:
         chain = _check_chain(array, writer=False)
     except ValueError:
-        return None
+        try:
+            chain = _check_chain(array, writer=False, split_channels=True)
+        except ValueError:
+            return None
+        channel_axis = True
     if chain.dtype != chain.dtype.newbyteorder("<"):
         return None
     metadata = chain.metadata
-    trailing = (0,) * (len(array.shape) - 1)
+    dimensions = len(array.shape)
 
-    def shard_path(index: int) -> StorePath:
-        return array.store_path / metadata.encode_chunk_key((index, *trailing))
+    def shard_path(shard: ShardCoordinates) -> StorePath:
+        position = (*shard, *(0,) * (dimensions - len(shard)))
+        return array.store_path / metadata.encode_chunk_key(position)
 
+    chunks, shards = array.chunks, array.shards
     return ReadLayout(
         path=array.path,
         dtype=chain.dtype,
         codec=chain.codec,
         chunk_rows=chain.chunk_rows,
         chunks_per_shard=chain.chunks_per_shard,
-        trailing_shape=array.shape[1:],
+        trailing_shape=array.shape[2:] if channel_axis else array.shape[1:],
         length=array.shape[0],
         fill_value=np.asarray(metadata.fill_value).item(),
         shard_path=shard_path,
+        channel_axis=channel_axis,
+        columns=array.shape[1] if channel_axis else 1,
+        chunk_columns=chunks[1] if channel_axis else 1,
+        column_slots=shards[1] // chunks[1] if channel_axis and shards else 1,
     )
 
 
@@ -713,24 +759,56 @@ def descendants(
     return groups, arrays
 
 
-type _FetchedShard = tuple[ShardIndex, int, npt.NDArray[np.uint8]]
+@dataclass(frozen=True, slots=True, eq=False)
+class _FetchedShard:
+    """The bytes of one shard run, ready to decode.
+
+    Attributes:
+        plan: The ranges and the missing chunks of the run.
+        pieces: The offset in the shard object and the bytes of each range of
+            plan, in order.
+    """
+
+    plan: ShardPlan
+    pieces: list[tuple[int, npt.NDArray[np.uint8]]]
+
+
+@dataclass(frozen=True, slots=True)
+class _ShardRun:
+    """The chunks of one shard that a read touches.
+
+    Attributes:
+        shard: The shard coordinates.
+        slots: The first row slot in the shard and one past the last.
+        columns: The first chunk column in the shard and one past the last.
+    """
+
+    shard: ShardCoordinates
+    slots: tuple[int, int]
+    columns: tuple[int, int]
 
 
 @dataclass(frozen=True, slots=True)
 class _DirectPlan:
-    """The shards and slots that a row range touches.
+    """The shards and chunks that a read touches.
 
     Attributes:
         start: The first row, clipped to the array.
         stop: The row after the last one, clipped to the array.
-        runs: The shard number, first slot, and stop slot of each shard.
+        first_column: The first channel, clipped to the array. 0 without a
+            channel axis.
+        stop_column: One past the last channel, clipped to the array. 1
+            without a channel axis.
+        runs: The chunks of each shard.
         first_row: The first row of the first run.
         end_row: The row after the last row of the last run.
     """
 
     start: int
     stop: int
-    runs: tuple[tuple[int, int, int], ...]
+    first_column: int
+    stop_column: int
+    runs: tuple[_ShardRun, ...]
     first_row: int
     end_row: int
 
@@ -744,9 +822,11 @@ class RowsFetch:
         start: The first row of the request.
         stop: The row after the last one of the request.
         layout: The layout of array.
-        plan: The shards and slots the request touches, or None when the
+        plan: The shards and chunks the request touches, or None when the
             request holds no rows.
         shards: The fetched bytes of each run of plan, in order.
+        columns: The first channel and one past the last, or None for every
+            channel.
     """
 
     array: Array[Any]
@@ -755,10 +835,11 @@ class RowsFetch:
     layout: ReadLayout
     plan: _DirectPlan | None
     shards: list[_FetchedShard | None]
+    columns: tuple[int, int] | None = None
 
 
 def read_rows(
-    array: Array[Any],
+    array: ZarrArray,
     start: int,
     stop: int,
     fetch: RowsFetch | None = None,
@@ -768,7 +849,8 @@ def read_rows(
     A stop past the last row returns the rows that exist, which may be none.
     An array that has a layout from read_layout decodes its chunks in the
     calling thread, and the result is a view of the decoded chunks. Any other
-    array reads through zarr.
+    array reads through zarr. An array with a channel axis returns every
+    channel.
 
     Args:
         array: The array to read.
@@ -782,21 +864,39 @@ def read_rows(
             belongs to another request, or if a shard of the array is
             corrupt. The message names the array and the shard.
     """
-    _check_row_range(start, stop)
-    if fetch is None:
-        layout = read_layout(array)
-        if layout is None:
-            return np.asarray(array[start:stop])
-        plan = _plan_direct(layout, start, stop)
-        shards = sync(_fetch_shards(layout, plan.runs)) if plan else []
-        fetch = RowsFetch(array, start, stop, layout, plan, shards)
-    elif fetch.array is not array or (fetch.start, fetch.stop) != (start, stop):
-        raise ValueError(
-            f"fetch holds rows [{fetch.start}, {fetch.stop}) of array "
-            f"{fetch.layout.path}, expected rows [{start}, {stop}) of array "
-            f"{array.path}"
-        )
-    return _decode_direct(fetch)
+    return _read(array, start, stop, None, fetch)
+
+
+def read_columns(
+    array: ZarrArray,
+    start: int,
+    stop: int,
+    first_column: int,
+    stop_column: int,
+    fetch: RowsFetch | None = None,
+) -> npt.NDArray[Any]:
+    """Return the rows of the channels first_column through stop_column - 1.
+
+    The array has a channel axis as axis 1. The result keeps that axis, so
+    it has shape (rows, channels, ...). A stop past the last row or channel
+    returns what exists, which may be nothing.
+
+    Args:
+        array: The array to read.
+        start: The first row.
+        stop: The row after the last one to read.
+        first_column: The first channel.
+        stop_column: The channel after the last one to read.
+        fetch: The bytes that fetch_rows returned for this request. None
+            fetches them here.
+
+    Raises:
+        ValueError: If a start is negative or a stop is less than its start,
+            if fetch belongs to another request, or if a shard of the array is
+            corrupt. The message names the array and the shard.
+    """
+    _check_column_range(first_column, stop_column)
+    return _read(array, start, stop, (first_column, stop_column), fetch)
 
 
 def fetch_rows(
@@ -827,7 +927,7 @@ def fetch_rows(
         _check_row_range(start, stop)
         layout = read_layout(array)
         if layout is not None:
-            plan = _plan_direct(layout, start, stop)
+            plan = _plan_direct(layout, start, stop, None)
             planned.append((position, array, start, stop, layout, plan))
     runs = [(item[4], item[5].runs) for item in planned if item[5] is not None]
     fetched = iter(sync(_fetch_all(runs)) if runs else [])
@@ -838,6 +938,48 @@ def fetch_rows(
     return results
 
 
+def _read(
+    array: ZarrArray,
+    start: int,
+    stop: int,
+    columns: tuple[int, int] | None,
+    fetch: RowsFetch | None,
+) -> npt.NDArray[Any]:
+    """Return rows [start, stop) of the channels in columns, or of all."""
+    _check_row_range(start, stop)
+    if fetch is None:
+        layout = read_layout(array)
+        if layout is None:
+            if columns is None:
+                return np.asarray(array[start:stop])
+            return np.asarray(array[start:stop, columns[0] : columns[1]])
+        plan = _plan_direct(layout, start, stop, columns)
+        shards = sync(_fetch_shards(layout, plan.runs)) if plan else []
+        fetch = RowsFetch(array, start, stop, layout, plan, shards, columns)
+    elif (
+        fetch.array is not array
+        or (fetch.start, fetch.stop) != (start, stop)
+        or fetch.columns != columns
+    ):
+        raise ValueError(
+            "fetch holds "
+            f"{_describe(fetch.layout.path, fetch.start, fetch.stop, fetch.columns)}"
+            ", expected "
+            f"{_describe(array.path, start, stop, columns)}"
+        )
+    return _decode_direct(fetch)
+
+
+def _describe(
+    path: str, start: int, stop: int, columns: tuple[int, int] | None
+) -> str:
+    """Return the text that names the rows and channels of a request."""
+    text = f"rows [{start}, {stop}) of array {path}"
+    if columns is not None:
+        text += f", channels [{columns[0]}, {columns[1]})"
+    return text
+
+
 def _check_row_range(start: int, stop: int) -> None:
     """Raise ValueError unless 0 <= start <= stop."""
     if start < 0 or stop < start:
@@ -846,74 +988,232 @@ def _check_row_range(start: int, stop: int) -> None:
         )
 
 
+def _check_column_range(first: int, stop: int) -> None:
+    """Raise ValueError unless 0 <= first <= stop."""
+    if first < 0 or stop < first:
+        raise ValueError(
+            "channel range must have 0 <= first_column <= stop_column, got "
+            f"[{first}, {stop})"
+        )
+
+
+def _window(
+    layout: ReadLayout, columns: tuple[int, int] | None
+) -> tuple[int, int]:
+    """Return the channels of a read, clipped to the array.
+
+    A layout without a channel axis has one chunk column, and its window is
+    (0, 1).
+    """
+    if not layout.channel_axis:
+        return 0, 1
+    if columns is None:
+        return 0, layout.columns
+    return min(columns[0], layout.columns), min(columns[1], layout.columns)
+
+
 def _plan_direct(
-    layout: ReadLayout, start: int, stop: int
+    layout: ReadLayout,
+    start: int,
+    stop: int,
+    columns: tuple[int, int] | None,
 ) -> _DirectPlan | None:
-    """Return the shards that rows [start, stop) touch, or None if none."""
+    """Return the chunks that a read touches, or None if it touches none."""
     stop = min(stop, layout.length)
-    if start >= stop:
+    first_column, stop_column = _window(layout, columns)
+    if start >= stop or first_column >= stop_column:
         return None
     chunk_rows = layout.chunk_rows
     shard_rows = chunk_rows * layout.chunks_per_shard
-    runs: list[tuple[int, int, int]] = []
+    slots = layout.column_slots
+    low = first_column // layout.chunk_columns
+    high = -(-stop_column // layout.chunk_columns)
+    column_runs = [
+        (shard, max(low, shard * slots) - shard * slots)
+        for shard in range(low // slots, (high - 1) // slots + 1)
+    ]
+    runs: list[_ShardRun] = []
     for shard in range(start // shard_rows, (stop - 1) // shard_rows + 1):
         base = shard * shard_rows
         first_slot = (max(start, base) - base) // chunk_rows
         stop_slot = -(-(min(stop, base + shard_rows) - base) // chunk_rows)
-        runs.append((shard, first_slot, stop_slot))
+        if not layout.channel_axis:
+            runs.append(_ShardRun((shard,), (first_slot, stop_slot), (0, 1)))
+            continue
+        for column_shard, first_chunk in column_runs:
+            stop_chunk = min(high, (column_shard + 1) * slots)
+            runs.append(
+                _ShardRun(
+                    (shard, column_shard),
+                    (first_slot, stop_slot),
+                    (first_chunk, stop_chunk - column_shard * slots),
+                )
+            )
     return _DirectPlan(
         start,
         stop,
+        first_column,
+        stop_column,
         tuple(runs),
-        runs[0][0] * shard_rows + runs[0][1] * chunk_rows,
-        runs[-1][0] * shard_rows + runs[-1][2] * chunk_rows,
+        runs[0].shard[0] * shard_rows + runs[0].slots[0] * chunk_rows,
+        runs[-1].shard[0] * shard_rows + runs[-1].slots[1] * chunk_rows,
     )
 
 
 def _decode_direct(fetch: RowsFetch) -> npt.NDArray[Any]:
     """Return the rows of a fetched request, decoded here."""
-    layout, plan = fetch.layout, fetch.plan
+    layout, plan, columns = fetch.layout, fetch.plan, fetch.columns
     if plan is None:
-        return np.empty((0, *layout.trailing_shape), dtype=layout.dtype)
-    chunk_rows = layout.chunk_rows
-    shard_rows = chunk_rows * layout.chunks_per_shard
-    out = np.empty(
-        (plan.end_row - plan.first_row, *layout.trailing_shape), layout.dtype
-    )
-    for (shard, first_slot, stop_slot), found in zip(
-        plan.runs, fetch.shards, strict=True
-    ):
-        begin = shard * shard_rows + first_slot * chunk_rows - plan.first_row
-        target = out[begin : begin + (stop_slot - first_slot) * chunk_rows]
-        if found is None:
-            target[...] = layout.fill_value
-            continue
-        index, data_offset, data = found
-        decode_chunks(
-            data,
-            data_offset,
-            index,
-            first_slot,
-            stop_slot,
-            target,
-            layout.fill_value,
-            chunk_rows,
-            layout.path,
-            shard,
-            codec=layout.codec.name,
+        rows = max(0, min(fetch.stop, layout.length) - fetch.start)
+        first, stop = _window(layout, columns)
+        shape = (
+            (rows, max(0, stop - first), *layout.trailing_shape)
+            if layout.channel_axis
+            else (rows, *layout.trailing_shape)
         )
-    return out[plan.start - plan.first_row : plan.stop - plan.first_row]
+        result = np.empty(shape, layout.dtype)
+    else:
+        width = plan.stop_column - plan.first_column
+        shape = (
+            (plan.end_row - plan.first_row, width, *layout.trailing_shape)
+            if layout.channel_axis
+            else (plan.end_row - plan.first_row, *layout.trailing_shape)
+        )
+        out = np.empty(shape, layout.dtype)
+        placement = _Placement(layout, plan, out)
+        for run, found in zip(plan.runs, fetch.shards, strict=True):
+            placement.place(run, found)
+        result = out[plan.start - plan.first_row : plan.stop - plan.first_row]
+    if columns is not None and not layout.channel_axis:
+        return result[:, columns[0] : columns[1]]
+    return result
+
+
+class _Placement:
+    """Writes the chunks of fetched shards into the output of one read."""
+
+    def __init__(
+        self, layout: ReadLayout, plan: _DirectPlan, out: npt.NDArray[Any]
+    ) -> None:
+        """Place chunks into out, which holds the chunk rows of plan."""
+        self._layout = layout
+        self._plan = plan
+        self._out = out
+        self._scratch: npt.NDArray[Any] | None = None
+
+    def place(self, run: _ShardRun, found: _FetchedShard | None) -> None:
+        """Decode the chunks of a run into the output.
+
+        A chunk that the shard lacks, and every chunk of an absent shard
+        object, takes the fill value.
+        """
+        if found is None:
+            self._fill(run, run.slots, run.columns)
+            return
+        for slot, column in found.plan.missing:
+            self._fill(run, (slot, slot + 1), (column, column + 1))
+        layout = self._layout
+        for byte_range, (offset, data) in zip(
+            found.plan.ranges, found.pieces, strict=True
+        ):
+            chunks = zip(
+                byte_range.offsets.tolist(),
+                byte_range.lengths.tolist(),
+                byte_range.slots.tolist(),
+                byte_range.columns.tolist(),
+                strict=True,
+            )
+            for chunk_offset, length, slot, column in chunks:
+                target, part = self._destination(run, slot, column)
+                chunk = (slot, column) if layout.channel_axis else slot
+                decode_chunk(
+                    data,
+                    offset,
+                    chunk_offset,
+                    length,
+                    target,
+                    layout.codec.name,
+                    chunk,
+                    layout.path,
+                    run.shard,
+                )
+                if part is not None:
+                    self._out[part[0]] = target[part[1]]
+
+    def _region(
+        self,
+        run: _ShardRun,
+        slots: tuple[int, int],
+        columns: tuple[int, int],
+    ) -> tuple[slice, ...]:
+        """Return the index in the output of a block of chunks."""
+        layout, plan = self._layout, self._plan
+        base = run.shard[0] * layout.chunks_per_shard * layout.chunk_rows
+        rows = slice(
+            base + slots[0] * layout.chunk_rows - plan.first_row,
+            base + slots[1] * layout.chunk_rows - plan.first_row,
+        )
+        if not layout.channel_axis:
+            return (rows,)
+        origin = run.shard[1] * layout.column_slots * layout.chunk_columns
+        low = max(origin + columns[0] * layout.chunk_columns, plan.first_column)
+        high = min(origin + columns[1] * layout.chunk_columns, plan.stop_column)
+        return rows, slice(low - plan.first_column, high - plan.first_column)
+
+    def _fill(
+        self,
+        run: _ShardRun,
+        slots: tuple[int, int],
+        columns: tuple[int, int],
+    ) -> None:
+        """Set the output of a block of chunks to the fill value."""
+        self._out[self._region(run, slots, columns)] = self._layout.fill_value
+
+    def _destination(
+        self, run: _ShardRun, slot: int, column: int
+    ) -> tuple[
+        npt.NDArray[Any],
+        tuple[tuple[slice, ...], tuple[slice, ...]] | None,
+    ]:
+        """Return the array that one chunk decodes into.
+
+        A chunk that fills whole contiguous rows of the output decodes into
+        the output. Any other chunk decodes into a scratch array of one chunk,
+        and the second value names the copy from the scratch into the output.
+        """
+        layout, plan = self._layout, self._plan
+        index = self._region(run, (slot, slot + 1), (column, column + 1))
+        if not layout.channel_axis:
+            return self._out[index], None
+        origin = (
+            run.shard[1] * layout.column_slots + column
+        ) * layout.chunk_columns
+        width = plan.stop_column - plan.first_column
+        if origin == plan.first_column and layout.chunk_columns == width:
+            return self._out[index[0]], None
+        if self._scratch is None:
+            self._scratch = np.empty(
+                (
+                    layout.chunk_rows,
+                    layout.chunk_columns,
+                    *layout.trailing_shape,
+                ),
+                layout.dtype,
+            )
+        low = max(origin, plan.first_column) - origin
+        high = min(origin + layout.chunk_columns, plan.stop_column) - origin
+        return self._scratch, (index, (slice(None), slice(low, high)))
 
 
 async def _fetch_shards(
-    layout: ReadLayout, runs: Sequence[tuple[int, int, int]]
+    layout: ReadLayout, runs: Sequence[_ShardRun]
 ) -> list[_FetchedShard | None]:
     """Fetch the bytes of every run at once, one coroutine for each shard."""
-    return await asyncio.gather(*(_fetch_shard(layout, *run) for run in runs))
+    return await asyncio.gather(*(_fetch_shard(layout, run) for run in runs))
 
 
 async def _fetch_all(
-    reads: Sequence[tuple[ReadLayout, Sequence[tuple[int, int, int]]]],
+    reads: Sequence[tuple[ReadLayout, Sequence[_ShardRun]]],
 ) -> list[list[_FetchedShard | None]]:
     """Fetch the runs of several arrays at once."""
     return list(
@@ -924,44 +1224,55 @@ async def _fetch_all(
 
 
 async def _fetch_shard(
-    layout: ReadLayout, shard: int, first_slot: int, stop_slot: int
+    layout: ReadLayout, run: _ShardRun
 ) -> _FetchedShard | None:
     """Fetch the bytes that decode the chunks of a run from a shard object.
 
-    A run of every slot of a shard with no cached index takes the whole object
+    A run of every chunk of a shard with no cached index takes the whole object
     in one request. Any other run takes the index first, unless the cache holds
-    it, then one range that holds its chunks.
+    it, then one request for each range that the plan names.
 
     Returns:
-        The index, the offset of the data in the shard object, and the data.
-        None when the shard object is absent.
+        The plan and the fetched bytes. None when the shard object is absent.
     """
-    path = layout.shard_path(shard)
+    path = layout.shard_path(run.shard)
     prototype = default_buffer_prototype()
-    slots = layout.chunks_per_shard
-    table_bytes = _INDEX_ENTRY_BYTES * slots + _INDEX_CHECKSUM_BYTES
-    index = _SHARD_INDEXES.get(path.store, layout.path, (shard,))
+    entries = layout.chunks_per_shard * layout.column_slots
+    table_bytes = _INDEX_ENTRY_BYTES * entries + _INDEX_CHECKSUM_BYTES
+    index = _SHARD_INDEXES.get(path.store, layout.path, run.shard)
+    whole_object: npt.NDArray[np.uint8] | None = None
     if index is None:
-        if first_slot == 0 and stop_slot == slots:
+        if run.slots == (0, layout.chunks_per_shard) and run.columns == (
+            0,
+            layout.column_slots,
+        ):
             whole = await path.get(prototype)
             if whole is None:
                 return None
-            data = whole.as_numpy_array()
-            index = parse_index(data[-table_bytes:], slots, layout.path, shard)
-            _SHARD_INDEXES.put(path.store, layout.path, (shard,), index)
-            return index, 0, data
-        table = await path.get(prototype, SuffixByteRequest(table_bytes))
-        if table is None:
+            whole_object = whole.as_numpy_array()
+            table = whole_object[-table_bytes:]
+        else:
+            fetched = await path.get(prototype, SuffixByteRequest(table_bytes))
+            if fetched is None:
+                return None
+            table = fetched.as_numpy_array()
+        index = parse_index(table, entries, layout.path, run.shard)
+        _SHARD_INDEXES.put(path.store, layout.path, run.shard, index)
+    plan = plan_shard(index, layout.column_slots, run.slots, run.columns)
+    if whole_object is not None:
+        return _FetchedShard(plan, [(0, whole_object)] * len(plan.ranges))
+    buffers = await asyncio.gather(
+        *(
+            path.get(prototype, RangeByteRequest(item.start, item.stop))
+            for item in plan.ranges
+        )
+    )
+    pieces: list[tuple[int, npt.NDArray[np.uint8]]] = []
+    for item, buffer in zip(plan.ranges, buffers, strict=True):
+        if buffer is None:
             return None
-        index = parse_index(table.as_numpy_array(), slots, layout.path, shard)
-        _SHARD_INDEXES.put(path.store, layout.path, (shard,), index)
-    span = chunk_span(index, first_slot, stop_slot)
-    if span is None:
-        return index, 0, np.empty(0, dtype=np.uint8)
-    chunks = await path.get(prototype, RangeByteRequest(*span))
-    if chunks is None:
-        return None
-    return index, span[0], chunks.as_numpy_array()
+        pieces.append((item.start, buffer.as_numpy_array()))
+    return _FetchedShard(plan, pieces)
 
 
 def read_int(array: Array[Any], index: int) -> int:

@@ -61,6 +61,7 @@ from timeseries_zarr.zarr_io import (
     open_group,
     open_root,
     open_store_path,
+    read_columns,
     read_int,
     read_layout,
     read_rows,
@@ -1853,7 +1854,7 @@ def fail_on_decode(monkeypatch):
     def fail(*args, **kwargs):
         raise AssertionError("the direct path ran")
 
-    monkeypatch.setattr("timeseries_zarr.zarr_io.decode_chunks", fail)
+    monkeypatch.setattr("timeseries_zarr.zarr_io.decode_chunk", fail)
 
 
 class _VanishingStore(WrapperStore):
@@ -1885,9 +1886,9 @@ def test_read_layout_describes_a_rank_2_array(tmp_path):
 
 def test_read_layout_names_the_shard_object_of_each_shard(tmp_path):
     flat = read_layout(sharded_array(tmp_path))
-    assert flat.shard_path(3).path == "raw/c/3"
+    assert flat.shard_path((3,)).path == "raw/c/3"
     wide = read_layout(sharded_array(tmp_path, (500, 2), name="wide"))
-    assert wide.shard_path(1).path == "wide/c/1/0"
+    assert wide.shard_path((1,)).path == "wide/c/1/0"
 
 
 def test_read_layout_accepts_a_read_only_store(tmp_path):
@@ -2002,10 +2003,10 @@ def _foreign_chunked_trailing_axis(tmp_path):
     return create_array(
         open_group(tmp_path / "bundle"),
         "raw",
-        (1000, 4),
+        (1000, 4, 3),
         np.float32,
-        (64, 2),
-        (256, 4),
+        (64, 2, 1),
+        (256, 4, 1),
         {},
         ChunkCodec("zstd", 3),
     )
@@ -2903,3 +2904,322 @@ def test_read_rows_rejects_a_fetch_of_another_array(tmp_path):
     [fetch] = fetch_rows([(array, 10, 700)])
     with pytest.raises(ValueError, match=r"fetch holds rows"):
         read_rows(other, 10, 700, fetch)
+
+
+# arrays with a channel axis
+
+CHANNEL_ROWS = 3 * SHARD_ROWS + CHUNK_ROWS // 2
+CHANNEL_CODECS = [
+    pytest.param(
+        ZstdCodec(level=3, checksum=False),
+        ChunkCodec("zstd", 3),
+        id="zstd",
+    ),
+    pytest.param(
+        BloscCodec(
+            typesize=4,
+            cname="zstd",
+            clevel=3,
+            shuffle="bitshuffle",
+            blocksize=0,
+        ),
+        ChunkCodec("blosc", 3, "zstd"),
+        id="blosc",
+    ),
+]
+CHANNEL_SHAPES = [
+    pytest.param((7,), (CHUNK_ROWS, 1), (SHARD_ROWS, 1), id="chunk1-shard1"),
+    pytest.param((7,), (CHUNK_ROWS, 3), (SHARD_ROWS, 9), id="chunk3-shard9"),
+    pytest.param((6,), (CHUNK_ROWS, 2), (SHARD_ROWS, 6), id="chunk2-shard6"),
+    pytest.param(
+        (4, 2), (CHUNK_ROWS, 1, 2), (SHARD_ROWS, 1, 2), id="minmax-chunk1"
+    ),
+    pytest.param(
+        (4, 2), (CHUNK_ROWS, 2, 2), (SHARD_ROWS, 4, 2), id="minmax-chunk2"
+    ),
+]
+WRITE_ORDERS = ["morton", "lexicographic"]
+
+
+def channel_zarr_array(
+    tmp_path, tail, chunks, shards, compressor, order, dtype=np.float32
+):
+    """Write random rows into an array with a channel axis through zarr."""
+    shape = (CHANNEL_ROWS, *tail)
+    values = random_values(CHANNEL_ROWS, dtype, tail, seed=11)
+    sharding = ShardingCodec(
+        chunk_shape=chunks,
+        codecs=[BytesCodec(endian="little"), compressor],
+        subchunk_write_order=order,
+    )
+    array = zarr.create_array(
+        LocalStore(tmp_path / "bundle"),
+        name="raw",
+        shape=shape,
+        chunks=shards,
+        dtype=dtype,
+        serializer=sharding,
+        compressors=None,
+        filters=None,
+        fill_value=float("nan") if np.dtype(dtype).kind == "f" else 0,
+        config={"write_empty_chunks": True},
+    )
+    array[:] = values
+    return array
+
+
+def zarr_block(array, start, stop, first, last):
+    """Read rows and channels through zarr."""
+    return np.asarray(array[start:stop, first:last])
+
+
+def column_windows(columns):
+    """Return channel ranges of one channel, runs, and the whole axis."""
+    return [
+        (0, 1),
+        (columns - 1, columns),
+        (1, 3),
+        (0, columns),
+        (2, columns + 4),
+        (columns, columns + 2),
+        (2, 2),
+    ]
+
+
+@pytest.mark.parametrize("order", WRITE_ORDERS)
+@pytest.mark.parametrize(("compressor", "codec"), CHANNEL_CODECS)
+@pytest.mark.parametrize(("tail", "chunks", "shards"), CHANNEL_SHAPES)
+def test_read_columns_matches_zarr_on_edge_windows(
+    tmp_path, tail, chunks, shards, compressor, codec, order
+):
+    array = channel_zarr_array(
+        tmp_path, tail, chunks, shards, compressor, order
+    )
+    layout = read_layout(array)
+    assert layout.channel_axis
+    assert layout.codec == codec
+    for start, stop in edge_windows(CHANNEL_ROWS):
+        for first, last in column_windows(tail[0]):
+            assert_same(
+                read_columns(array, start, stop, first, last),
+                zarr_block(array, start, stop, first, last),
+                f"rows [{start}, {stop}) channels [{first}, {last})",
+            )
+
+
+@pytest.mark.parametrize("order", WRITE_ORDERS)
+@pytest.mark.parametrize(("tail", "chunks", "shards"), CHANNEL_SHAPES)
+def test_read_columns_matches_zarr_on_random_windows(
+    tmp_path, tail, chunks, shards, order
+):
+    compressor = CHANNEL_CODECS[0].values[0]
+    array = channel_zarr_array(
+        tmp_path, tail, chunks, shards, compressor, order
+    )
+    rng = np.random.default_rng(4)
+    for start, stop in random_windows(CHANNEL_ROWS, 6)[:40]:
+        first = int(rng.integers(0, tail[0] + 1))
+        last = first + int(rng.integers(0, tail[0] + 1))
+        assert_same(
+            read_columns(array, start, stop, first, last),
+            zarr_block(array, start, stop, first, last),
+            f"rows [{start}, {stop}) channels [{first}, {last})",
+        )
+
+
+@pytest.mark.parametrize("order", WRITE_ORDERS)
+@pytest.mark.parametrize(("tail", "chunks", "shards"), CHANNEL_SHAPES)
+def test_read_rows_returns_every_channel_of_an_array_with_a_channel_axis(
+    tmp_path, tail, chunks, shards, order
+):
+    compressor = CHANNEL_CODECS[1].values[0]
+    array = channel_zarr_array(
+        tmp_path, tail, chunks, shards, compressor, order
+    )
+    for start, stop in edge_windows(CHANNEL_ROWS):
+        assert_same(
+            read_rows(array, start, stop), zarr_rows(array, start, stop)
+        )
+
+
+def test_read_columns_reads_the_integer_dtypes_of_a_channel_axis(tmp_path):
+    compressor = ZstdCodec(level=3, checksum=False)
+    array = channel_zarr_array(
+        tmp_path,
+        (5,),
+        (CHUNK_ROWS, 2),
+        (SHARD_ROWS, 6),
+        compressor,
+        "morton",
+        dtype=np.uint16,
+    )
+    for first, last in column_windows(5):
+        assert_same(
+            read_columns(array, 10, 500, first, last),
+            zarr_block(array, 10, 500, first, last),
+        )
+
+
+def channel_shard_file(array, *shard):
+    """Return the path of a shard file of an array in a local store."""
+    zeros = ("0",) * (array.ndim - len(shard))
+    parts = ("c", *map(str, shard), *zeros)
+    return Path(array.store_path.store.root, array.path, *parts)
+
+
+def test_read_columns_fills_a_shard_object_that_is_absent(tmp_path):
+    array = channel_zarr_array(
+        tmp_path,
+        (7,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+    )
+    channel_shard_file(array, 1, 4).unlink()
+    for first, last in [(4, 5), (3, 6), (0, 7)]:
+        block = read_columns(array, 0, CHANNEL_ROWS, first, last)
+        assert_same(block, zarr_block(array, 0, CHANNEL_ROWS, first, last))
+    block = read_columns(array, SHARD_ROWS, 2 * SHARD_ROWS, 4, 5)
+    assert np.isnan(block).all()
+
+
+def test_read_columns_fills_a_chunk_that_the_index_marks_missing(tmp_path):
+    array = channel_zarr_array(
+        tmp_path,
+        (7,),
+        (CHUNK_ROWS, 3),
+        (SHARD_ROWS, 9),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+        dtype=np.uint32,
+    )
+    path = channel_shard_file(array, 0, 0)
+    data = bytearray(path.read_bytes())
+    size = 16 * (SHARD_ROWS // CHUNK_ROWS) * 3 + 4
+    table = (
+        np.frombuffer(bytes(data[-size:-4]), dtype="<u8").reshape(-1, 2).copy()
+    )
+    table[1 * 3 + 1] = (MISSING, MISSING)
+    body = table.tobytes()
+    data[-size:] = body + struct.pack("<I", google_crc32c.value(body))
+    path.write_bytes(bytes(data))
+    block = read_columns(array, 0, SHARD_ROWS, 0, 7)
+    assert_same(block, zarr_block(array, 0, SHARD_ROWS, 0, 7))
+    assert (block[CHUNK_ROWS : 2 * CHUNK_ROWS, 3:6] == 0).all()
+    assert (block[:CHUNK_ROWS, 3:6] != 0).any()
+
+
+def test_read_columns_reads_a_column_of_a_shard_the_writer_never_created(
+    tmp_path,
+):
+    group = open_group(tmp_path / "bundle")
+    array = create_array(
+        group,
+        "raw",
+        (CHANNEL_ROWS, 3),
+        np.float32,
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        {},
+        ChunkCodec("zstd", 3),
+    )
+    values = random_values(CHANNEL_ROWS, np.float32, (), seed=1)
+    writer = ArrayWriter(shard_layout(array, column=0))
+    writer.push(values)
+    writer.finish()
+    reopened = zarr.open_array(LocalStore(tmp_path / "bundle"), path="raw")
+    assert_same(read_columns(reopened, 0, CHANNEL_ROWS, 0, 1)[:, 0], values)
+    assert np.isnan(read_columns(reopened, 0, CHANNEL_ROWS, 1, 3)).all()
+
+
+def test_read_columns_returns_the_channels_of_a_whole_row_array(tmp_path):
+    array = filled_array(tmp_path, 700, np.float32, (4,))
+    assert not read_layout(array).channel_axis
+    for first, last in [(0, 4), (1, 3), (3, 9), (2, 2)]:
+        assert_same(
+            read_columns(array, 20, 600, first, last),
+            zarr_block(array, 20, 600, first, last),
+        )
+
+
+def test_read_columns_reads_a_foreign_array_through_zarr(tmp_path, monkeypatch):
+    array = open_group(tmp_path / "gzip").create_array(
+        name="raw",
+        shape=(1000, 4),
+        chunks=(64, 1),
+        shards=(256, 1),
+        dtype=np.float32,
+        compressors=GzipCodec(),
+    )
+    values = random_values(1000, np.float32, (4,), seed=5)
+    array[:] = values
+    fail_on_decode(monkeypatch)
+    assert_same(read_columns(array, 100, 300, 1, 3), values[100:300, 1:3])
+
+
+@pytest.mark.parametrize(("first", "last"), [(-1, 2), (3, 1)])
+def test_read_columns_rejects_a_bad_channel_range(tmp_path, first, last):
+    array = filled_array(tmp_path, 100, np.float32, (4,))
+    with pytest.raises(ValueError, match="channel range"):
+        read_columns(array, 0, 10, first, last)
+
+
+def test_read_columns_returns_an_empty_block_for_no_rows_or_no_channels(
+    tmp_path,
+):
+    array = channel_zarr_array(
+        tmp_path,
+        (4, 2),
+        (CHUNK_ROWS, 1, 2),
+        (SHARD_ROWS, 1, 2),
+        CHANNEL_CODECS[0].values[0],
+        "morton",
+    )
+    assert read_columns(array, 5, 5, 0, 4).shape == (0, 4, 2)
+    assert read_columns(array, 0, 10, 2, 2).shape == (10, 0, 2)
+    past = read_columns(array, CHANNEL_ROWS + 5, CHANNEL_ROWS + 9, 0, 4)
+    assert past.shape == (0, 4, 2)
+    assert read_columns(array, 0, 10, 9, 12).dtype == np.float32
+
+
+def test_a_cold_read_of_one_channel_sends_two_requests_and_a_warm_read_one(
+    tmp_path,
+):
+    channel_zarr_array(
+        tmp_path,
+        (7,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+    )
+    store = _RecordingStore(LocalStore(tmp_path / "bundle", read_only=True))
+    array = zarr.open_array(store, path="raw")
+    store.reads.clear()
+    read_columns(array, 10, 20, 3, 4)
+    assert store.reads == ["raw/c/0/3", "raw/c/0/3"]
+    store.reads.clear()
+    read_columns(array, 100, 110, 3, 4)
+    assert store.reads == ["raw/c/0/3"]
+
+
+def test_one_channel_of_a_slot_major_shard_takes_a_range_for_each_slot(
+    tmp_path,
+):
+    channel_zarr_array(
+        tmp_path,
+        (3,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 3),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+    )
+    store = _RecordingStore(LocalStore(tmp_path / "bundle", read_only=True))
+    array = zarr.open_array(store, path="raw")
+    store.reads.clear()
+    read_columns(array, 0, SHARD_ROWS, 1, 2)
+    assert store.reads == ["raw/c/0/0"] * (1 + SHARD_ROWS // CHUNK_ROWS)
+    store.reads.clear()
+    read_columns(array, 0, SHARD_ROWS, 0, 3)
+    assert store.reads == ["raw/c/0/0"]

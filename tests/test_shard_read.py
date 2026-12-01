@@ -13,6 +13,7 @@ from timeseries_zarr.shard_read import (
     ShardIndexCache,
     _frame_content_size,
     chunk_span,
+    decode_chunk,
     decode_chunks,
     parse_index,
 )
@@ -597,6 +598,58 @@ def test_decode_runs_on_several_threads_into_separate_arrays():
 def test_frame_content_size_reads_every_header_form(header, expected):
     frame = bytes.fromhex(header)
     assert _frame_content_size(memoryview(frame)) == expected
+
+
+# decode_chunk
+
+
+@pytest.mark.parametrize("name", CODECS)
+def test_decode_chunk_decodes_one_chunk_at_its_offset(name):
+    values = [make_values(CHUNK_ROWS, seed=k) for k in range(3)]
+    frames = [codec_frame(rows, name) for rows in values]
+    shard = write_shard(frames, slots=3)
+    index = index_of(shard, 3)
+    codec = "zstd" if name == "zstd" else "blosc"
+    offset, length = (int(v) for v in index[1])
+    out = np.empty(CHUNK_ROWS, np.float32)
+    decode_chunk(
+        shard[offset : offset + length],
+        offset,
+        offset,
+        length,
+        out,
+        codec,
+        1,
+        PATH,
+        SHARD,
+    )
+    assert out.tobytes() == values[1].tobytes()
+
+
+def test_decode_chunk_rejects_a_chunk_outside_the_data():
+    frame = codec_frame(make_values(CHUNK_ROWS), "zstd")
+    out = np.empty(CHUNK_ROWS, np.float32)
+    with pytest.raises(
+        ValueError, match=rf"chunk 2/1 of shard 3/4 of array {PATH} lies at"
+    ):
+        decode_chunk(
+            frame, 100, 90, len(frame), out, "zstd", (2, 1), PATH, (3, 4)
+        )
+
+
+def test_decode_chunk_names_a_chunk_that_does_not_decode_by_its_coordinates():
+    out = np.empty(CHUNK_ROWS, np.float32)
+    with pytest.raises(
+        ValueError, match=rf"chunk 2/1 of shard 3 of array {PATH}"
+    ):
+        decode_chunk(bytes(40), 0, 0, 40, out, "zstd", (2, 1), PATH, 3)
+
+
+def test_decode_chunk_rejects_an_output_that_is_not_contiguous():
+    frame = codec_frame(make_values(CHUNK_ROWS), "zstd")
+    out = np.empty((CHUNK_ROWS, 2), np.float32)[:, 0]
+    with pytest.raises(ValueError, match="C-contiguous"):
+        decode_chunk(frame, 0, 0, len(frame), out, "zstd", 0, PATH, SHARD)
 
 
 # shard index cache
