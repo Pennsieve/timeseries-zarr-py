@@ -14,6 +14,7 @@ PUBLIC_NAMES = {
     "Bins",
     "Bundle",
     "Channel",
+    "ChannelArray",
     "ContinuousChannel",
     "ContinuousChannelMetadata",
     "ContinuousChannelSource",

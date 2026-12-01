@@ -48,6 +48,7 @@ from timeseries_zarr.shards import (
 from timeseries_zarr.types import WriteOpts
 from timeseries_zarr.zarr_io import (
     _SHARD_INDEXES,
+    ChannelArray,
     _local_location,
     array_metadata,
     close_store,
@@ -3042,6 +3043,25 @@ def test_read_rows_returns_every_channel_of_an_array_with_a_channel_axis(
         )
 
 
+@pytest.mark.parametrize("order", WRITE_ORDERS)
+@pytest.mark.parametrize(("tail", "chunks", "shards"), CHANNEL_SHAPES)
+def test_channel_array_reads_each_channel_as_zarr_does(
+    tmp_path, tail, chunks, shards, order
+):
+    compressor = CHANNEL_CODECS[1].values[0]
+    array = channel_zarr_array(
+        tmp_path, tail, chunks, shards, compressor, order
+    )
+    for column in range(tail[0]):
+        channel = ChannelArray(array, column)
+        for start, stop in edge_windows(CHANNEL_ROWS):
+            assert_same(
+                read_rows(channel, start, stop),
+                np.asarray(array[start:stop, column]),
+                f"channel {column} rows [{start}, {stop})",
+            )
+
+
 def test_read_columns_reads_the_integer_dtypes_of_a_channel_axis(tmp_path):
     compressor = ZstdCodec(level=3, checksum=False)
     array = channel_zarr_array(
@@ -3141,6 +3161,8 @@ def test_read_columns_returns_the_channels_of_a_whole_row_array(tmp_path):
             read_columns(array, 20, 600, first, last),
             zarr_block(array, 20, 600, first, last),
         )
+    channel = ChannelArray(array, 2)
+    assert_same(read_rows(channel, 5, 400), np.asarray(array[5:400, 2]))
 
 
 def test_read_columns_reads_a_foreign_array_through_zarr(tmp_path, monkeypatch):
@@ -3156,6 +3178,7 @@ def test_read_columns_reads_a_foreign_array_through_zarr(tmp_path, monkeypatch):
     array[:] = values
     fail_on_decode(monkeypatch)
     assert_same(read_columns(array, 100, 300, 1, 3), values[100:300, 1:3])
+    assert_same(read_rows(ChannelArray(array, 1), 100, 300), values[100:300, 1])
 
 
 @pytest.mark.parametrize(("first", "last"), [(-1, 2), (3, 1)])
@@ -3195,12 +3218,12 @@ def test_a_cold_read_of_one_channel_sends_two_requests_and_a_warm_read_one(
         "lexicographic",
     )
     store = _RecordingStore(LocalStore(tmp_path / "bundle", read_only=True))
-    array = zarr.open_array(store, path="raw")
+    channel = ChannelArray(zarr.open_array(store, path="raw"), 3)
     store.reads.clear()
-    read_columns(array, 10, 20, 3, 4)
+    read_rows(channel, 10, 20)
     assert store.reads == ["raw/c/0/3", "raw/c/0/3"]
     store.reads.clear()
-    read_columns(array, 100, 110, 3, 4)
+    read_rows(channel, 100, 110)
     assert store.reads == ["raw/c/0/3"]
 
 
@@ -3223,3 +3246,98 @@ def test_one_channel_of_a_slot_major_shard_takes_a_range_for_each_slot(
     store.reads.clear()
     read_columns(array, 0, SHARD_ROWS, 0, 3)
     assert store.reads == ["raw/c/0/0"]
+
+
+@pytest.fixture
+def channel_pair(tmp_path):
+    """Return an array of 4 channels with minmax pairs and its values."""
+    values = random_values(CHANNEL_ROWS, np.float32, (4, 2), seed=7)
+    array = sharded_array(
+        tmp_path,
+        (CHANNEL_ROWS, 4, 2),
+        chunks=(CHUNK_ROWS, 1, 2),
+        shards=(SHARD_ROWS, 1, 2),
+    )
+    array[:] = values
+    return array, values
+
+
+def test_channel_array_names_the_rows_and_the_axes_after_the_channel_axis(
+    channel_pair,
+):
+    array, _ = channel_pair
+    channel = ChannelArray(array, 2)
+    assert channel.shape == (CHANNEL_ROWS, 2)
+    assert channel.ndim == 2
+    assert channel.dtype == np.dtype(np.float32)
+    assert channel.path == "raw"
+
+
+def test_channel_array_of_a_rank_1_array_has_the_shape_of_the_array(tmp_path):
+    array = filled_array(tmp_path, 300)
+    channel = ChannelArray(array)
+    assert channel.shape == (300,)
+    assert channel.ndim == 1
+    assert_same(channel[10:20], zarr_rows(array, 10, 20))
+    assert_same(channel[7], np.asarray(array[7]))
+
+
+def test_channel_array_indexes_a_row_and_a_slice_of_rows(channel_pair):
+    array, values = channel_pair
+    channel = ChannelArray(array, 3)
+    assert_same(channel[5], values[5, 3])
+    assert_same(channel[CHANNEL_ROWS - 1], values[-1, 3])
+    assert_same(channel[-1], values[-1, 3])
+    assert_same(channel[-CHANNEL_ROWS], values[0, 3])
+    assert_same(channel[10:200], values[10:200, 3])
+    assert_same(channel[:], values[:, 3])
+    assert_same(channel[-30:], values[-30:, 3])
+    assert_same(channel[:5000], values[:5000, 3])
+    assert_same(channel[7:7], values[7:7, 3])
+    assert_same(channel[300:100], values[300:100, 3])
+    assert_same(channel[10:500:7], values[10:500:7, 3])
+
+
+@pytest.mark.parametrize("row", [CHANNEL_ROWS, -CHANNEL_ROWS - 1])
+def test_channel_array_rejects_a_row_outside_the_array(channel_pair, row):
+    array, _ = channel_pair
+    with pytest.raises(IndexError, match="outside raw"):
+        ChannelArray(array, 0)[row]
+
+
+def test_channel_array_rejects_a_slice_with_a_negative_step(channel_pair):
+    array, _ = channel_pair
+    with pytest.raises(ValueError, match="positive step"):
+        ChannelArray(array, 0)[::-1]
+
+
+def test_channel_array_rejects_a_key_that_is_not_a_row_or_a_slice(
+    channel_pair,
+):
+    array, _ = channel_pair
+    with pytest.raises(TypeError):
+        ChannelArray(array, 0)["a"]
+
+
+@pytest.mark.parametrize("column", [None, -1, 4])
+def test_channel_array_rejects_a_column_outside_the_channel_axis(
+    channel_pair, column
+):
+    array, _ = channel_pair
+    with pytest.raises(ValueError, match="not an index along axis 1"):
+        ChannelArray(array, column)
+
+
+def test_channel_array_rejects_a_column_of_a_rank_1_array(tmp_path):
+    array = filled_array(tmp_path, 100)
+    with pytest.raises(ValueError, match="no channel axis"):
+        ChannelArray(array, 0)
+
+
+def test_read_rows_of_a_channel_array_rejects_a_fetch_of_another_channel(
+    channel_pair,
+):
+    array, _ = channel_pair
+    fetches = fetch_rows([(array, 0, 100)])
+    with pytest.raises(ValueError, match="channels"):
+        read_rows(ChannelArray(array, 1), 0, 100, fetches[0])

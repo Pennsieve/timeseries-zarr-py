@@ -49,6 +49,7 @@ from timeseries_zarr.types import (
     WriteOpts,
 )
 from timeseries_zarr.validator import validate_bundle
+from timeseries_zarr.zarr_io import ChannelArray
 
 try:
     from timeseries_zarr._version import version as __version__
@@ -64,6 +65,7 @@ __all__ = [
     "Bins",
     "Bundle",
     "Channel",
+    "ChannelArray",
     "ContinuousChannel",
     "ContinuousChannelMetadata",
     "ContinuousChannelSource",

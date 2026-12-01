@@ -1,6 +1,7 @@
 """Zarr v3 calls for the writer and the reader."""
 
 import asyncio
+import operator
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -814,6 +815,97 @@ class _DirectPlan:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class ChannelArray:
+    """The rows of one channel of an array, read through read_rows.
+
+    The array has a channel axis as axis 1. Indexing reads the rows of the
+    channel and drops that axis, so a (rows, channels) array gives a vector
+    and a (rows, channels, 2) array gives (rows, 2).
+
+    Attributes:
+        array: The array that holds the channel.
+        column: The index of the channel along axis 1. None for a rank-1
+            array, which holds one channel and has no channel axis.
+    """
+
+    array: ZarrArray
+    column: int | None = None
+
+    def __post_init__(self) -> None:
+        """Check that column names a channel of array.
+
+        Raises:
+            ValueError: If a rank-1 array has a column, or if another array has
+                no column or a column outside its channel axis.
+        """
+        shape = self.array.shape
+        if len(shape) == 1:
+            if self.column is not None:
+                raise ValueError(
+                    f"{self.array.path} has shape {shape} and no channel "
+                    f"axis, got column {self.column}"
+                )
+        elif self.column is None or not 0 <= self.column < shape[1]:
+            raise ValueError(
+                f"{self.array.path} has shape {shape}; column {self.column} "
+                "is not an index along axis 1"
+            )
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """The rows, then the axes after the channel axis."""
+        shape = self.array.shape
+        return shape if self.column is None else (shape[0], *shape[2:])
+
+    @property
+    def dtype(self) -> np.dtype[Any]:
+        """The element type."""
+        return np.dtype(self.array.dtype)
+
+    @property
+    def ndim(self) -> int:
+        """The number of axes of shape."""
+        return len(self.shape)
+
+    @property
+    def path(self) -> str:
+        """The path of the array in its store."""
+        return self.array.path
+
+    def __getitem__(self, key: int | slice) -> npt.NDArray[Any]:
+        """Return one row or a slice of rows of the channel.
+
+        Args:
+            key: A row number, which may be negative, or a slice with a
+                positive step.
+
+        Raises:
+            IndexError: If a row number is outside the array.
+            ValueError: If a slice has a negative step.
+            TypeError: If key is neither an integer nor a slice.
+        """
+        length = self.shape[0]
+        if isinstance(key, slice):
+            first, stop, step = key.indices(length)
+            if step < 0:
+                raise ValueError(
+                    f"a slice of {self.path} must have a positive step, got "
+                    f"{step}"
+                )
+            rows = read_rows(self, first, max(first, stop))
+            return rows[::step]
+        row = operator.index(key)
+        if row < 0:
+            row += length
+        if not 0 <= row < length:
+            raise IndexError(
+                f"row {key} is outside {self.path}, which has {length} rows"
+            )
+        one: npt.NDArray[Any] = read_rows(self, row, row + 1)[0]
+        return one
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class RowsFetch:
     """The shard bytes of one read_rows request, fetched ahead of the decode.
 
@@ -839,7 +931,7 @@ class RowsFetch:
 
 
 def read_rows(
-    array: ZarrArray,
+    array: ZarrArray | ChannelArray,
     start: int,
     stop: int,
     fetch: RowsFetch | None = None,
@@ -849,8 +941,8 @@ def read_rows(
     A stop past the last row returns the rows that exist, which may be none.
     An array that has a layout from read_layout decodes its chunks in the
     calling thread, and the result is a view of the decoded chunks. Any other
-    array reads through zarr. An array with a channel axis returns every
-    channel.
+    array reads through zarr. A ChannelArray with a column returns the rows of
+    that channel. A zarr array with a channel axis returns every channel.
 
     Args:
         array: The array to read.
@@ -864,7 +956,11 @@ def read_rows(
             belongs to another request, or if a shard of the array is
             corrupt. The message names the array and the shard.
     """
-    return _read(array, start, stop, None, fetch)
+    target, columns = _target(array)
+    rows = _read(target, start, stop, columns, fetch)
+    if isinstance(array, ChannelArray) and array.column is not None:
+        return rows[:, 0]
+    return rows
 
 
 def read_columns(
@@ -938,6 +1034,17 @@ def fetch_rows(
     return results
 
 
+def _target(
+    array: ZarrArray | ChannelArray,
+) -> tuple[ZarrArray, tuple[int, int] | None]:
+    """Return the zarr array to read and the channels that hold the rows."""
+    if not isinstance(array, ChannelArray):
+        return array, None
+    if array.column is None:
+        return array.array, None
+    return array.array, (array.column, array.column + 1)
+
+
 def _read(
     array: ZarrArray,
     start: int,
@@ -961,12 +1068,11 @@ def _read(
         or (fetch.start, fetch.stop) != (start, stop)
         or fetch.columns != columns
     ):
-        raise ValueError(
-            "fetch holds "
-            f"{_describe(fetch.layout.path, fetch.start, fetch.stop, fetch.columns)}"
-            ", expected "
-            f"{_describe(array.path, start, stop, columns)}"
+        held = _describe(
+            fetch.layout.path, fetch.start, fetch.stop, fetch.columns
         )
+        wanted = _describe(array.path, start, stop, columns)
+        raise ValueError(f"fetch holds {held}, expected {wanted}")
     return _decode_direct(fetch)
 
 
