@@ -940,7 +940,7 @@ async def _fetch_shard(
     prototype = default_buffer_prototype()
     slots = layout.chunks_per_shard
     table_bytes = _INDEX_ENTRY_BYTES * slots + _INDEX_CHECKSUM_BYTES
-    index = _SHARD_INDEXES.get(path.store, layout.path, shard)
+    index = _SHARD_INDEXES.get(path.store, layout.path, (shard,))
     if index is None:
         if first_slot == 0 and stop_slot == slots:
             whole = await path.get(prototype)
@@ -948,13 +948,13 @@ async def _fetch_shard(
                 return None
             data = whole.as_numpy_array()
             index = parse_index(data[-table_bytes:], slots, layout.path, shard)
-            _SHARD_INDEXES.put(path.store, layout.path, shard, index)
+            _SHARD_INDEXES.put(path.store, layout.path, (shard,), index)
             return index, 0, data
         table = await path.get(prototype, SuffixByteRequest(table_bytes))
         if table is None:
             return None
         index = parse_index(table.as_numpy_array(), slots, layout.path, shard)
-        _SHARD_INDEXES.put(path.store, layout.path, shard, index)
+        _SHARD_INDEXES.put(path.store, layout.path, (shard,), index)
     span = chunk_span(index, first_slot, stop_slot)
     if span is None:
         return index, 0, np.empty(0, dtype=np.uint8)

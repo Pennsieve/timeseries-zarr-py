@@ -42,11 +42,24 @@ _BLOSC_CBYTES_OFFSET: Final = 12
 type ChunkCodecName = Literal["zstd", "blosc"]
 """The compression of an inner chunk, after the bytes codec."""
 
-type _CacheKey = tuple[int, str, int]
+type ShardCoordinates = tuple[int, ...]
+"""The position of a shard in the shard grid, one number for each axis."""
+
+type _CacheKey = tuple[int, str, ShardCoordinates]
+
+
+def shard_name(shard: int | ShardCoordinates) -> str:
+    """Return the text that names a shard in an error message."""
+    if isinstance(shard, int):
+        return str(shard)
+    return "/".join(str(number) for number in shard)
 
 
 def parse_index(
-    data: Buffer, chunks_per_shard: int, array_path: str, shard: int
+    data: Buffer,
+    chunks_per_shard: int,
+    array_path: str,
+    shard: int | ShardCoordinates,
 ) -> ShardIndex:
     """Check the index of a shard and return its entries.
 
@@ -55,7 +68,8 @@ def parse_index(
             16 * chunks_per_shard + 4 bytes of the shard object.
         chunks_per_shard: The chunk slots of a full shard.
         array_path: The path of the array, for error messages.
-        shard: The shard number along axis 0, for error messages.
+        shard: The shard number along axis 0, or the shard coordinates, for
+            error messages.
 
     Returns:
         The offset and length of each slot. A missing chunk reads
@@ -68,7 +82,7 @@ def parse_index(
     view = memoryview(data).cast("B")
     table_bytes = _SLOT_BYTES * chunks_per_shard
     expected = table_bytes + _CHECKSUM_BYTES
-    where = f"shard {shard} of array {array_path}"
+    where = f"shard {shard_name(shard)} of array {array_path}"
     if len(view) != expected:
         raise ValueError(
             f"the index of {where} has {len(view)} bytes, expected {expected} "
@@ -145,7 +159,7 @@ def decode_chunks(
     fill_value: float,
     chunk_rows: int,
     array_path: str,
-    shard: int,
+    shard: int | ShardCoordinates,
     *,
     codec: ChunkCodecName = "zstd",
 ) -> None:
@@ -167,7 +181,8 @@ def decode_chunks(
         fill_value: The value of the rows of a missing chunk.
         chunk_rows: The rows of one inner chunk.
         array_path: The path of the array, for error messages.
-        shard: The shard number along axis 0, for error messages.
+        shard: The shard number along axis 0, or the shard coordinates, for
+            error messages.
         codec: The compression of every chunk.
 
     Raises:
@@ -187,7 +202,7 @@ def decode_chunks(
             f"out must be a writable C-contiguous little-endian array of "
             f"{rows} rows, got {out.shape[0]} rows of dtype {out.dtype}"
         )
-    where = f"shard {shard} of array {array_path}"
+    where = f"shard {shard_name(shard)} of array {array_path}"
     view = memoryview(data).cast("B")
     chunk_bytes = out[:chunk_rows].nbytes
     for slot in range(first_slot, stop_slot):
@@ -216,7 +231,7 @@ class ShardIndexCache:
     An entry costs the bytes of its index table plus the 4 bytes of its
     checksum, so the index of a shard with 512 chunk slots costs 8196 bytes.
     An entry is keyed by the identity of its store, the path of the array,
-    and the shard number. A weak-reference callback drops the entries of a
+    and the shard coordinates. A weak-reference callback drops the entries of a
     store when Python collects it. A store that Python cannot weakly reference
     holds no entries, because nothing could drop them. Every method is safe to
     call from several threads.
@@ -249,14 +264,14 @@ class ShardIndexCache:
             return len(self._entries)
 
     def get(
-        self, store: object, array_path: str, shard: int
+        self, store: object, array_path: str, shard: ShardCoordinates
     ) -> ShardIndex | None:
         """Return the index of a shard and mark it as recently used.
 
         Args:
             store: The store that holds the array.
             array_path: The path of the array in the store.
-            shard: The shard number along axis 0.
+            shard: The coordinates of the shard in the shard grid.
 
         Returns:
             The index, or None when the cache holds none.
@@ -269,7 +284,11 @@ class ShardIndexCache:
             return index
 
     def put(
-        self, store: object, array_path: str, shard: int, index: ShardIndex
+        self,
+        store: object,
+        array_path: str,
+        shard: ShardCoordinates,
+        index: ShardIndex,
     ) -> None:
         """Store the index of a shard and drop the oldest entries over budget.
 
@@ -279,7 +298,7 @@ class ShardIndexCache:
         Args:
             store: The store that holds the array.
             array_path: The path of the array in the store.
-            shard: The shard number along axis 0.
+            shard: The coordinates of the shard in the shard grid.
             index: The index to keep.
         """
         cost = _entry_bytes(index)
