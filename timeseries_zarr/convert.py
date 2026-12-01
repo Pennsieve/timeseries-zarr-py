@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy.typing as npt
 
-from timeseries_zarr.constants import LABEL_DIMENSION
+from timeseries_zarr.constants import CHANNEL_DIMENSION, LABEL_DIMENSION
 from timeseries_zarr.extras import require
 
 if TYPE_CHECKING:
@@ -27,9 +27,6 @@ TIME_COLUMN: Final = "time_us"
 
 VALUES_COLUMN: Final = "values"
 """Name of the sample column of converted samples."""
-
-CHANNEL_DIMENSION: Final = "channel"
-"""Name of the channel dimension and coordinate of a converted stack."""
 
 _PANDAS: Final = "pandas"
 _XARRAY: Final = "xarray"

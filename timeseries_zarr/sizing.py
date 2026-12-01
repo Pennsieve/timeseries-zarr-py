@@ -126,6 +126,22 @@ def member_sizing(sizing: ChunkShard) -> ChunkShard:
     )
 
 
+def channel_sizing(sizing: ChunkShard) -> ChunkShard:
+    """Return the sizing of the same array with a channel axis added.
+
+    The channel axis comes after axis 0, and its chunk and shard length is 1,
+    so every chunk and shard holds one channel. The row counts of axis 0 and
+    the axes after the channel axis stay as sizing has them. Applied to the
+    sizing of raw, of minmax, or of a member from member_sizing, it gives
+    chunks of (rows, 1), (rows, 1, 2), or (rows, 1).
+    """
+    chunk, shard = sizing.chunk_shape, sizing.shard_shape
+    return ChunkShard(
+        chunk_shape=(chunk[0], 1, *chunk[1:]),
+        shard_shape=(shard[0], 1, *shard[1:]),
+    )
+
+
 def _index_bytes(sizing: ChunkShard) -> int:
     """Return the bytes of the index of one open shard of an array."""
     chunks = sizing.shard_shape[0] // sizing.chunk_shape[0]

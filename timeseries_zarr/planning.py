@@ -131,6 +131,26 @@ def raw_shape(num_samples: int) -> tuple[int, ...]:
     return (num_samples,)
 
 
+def group_shape(rows: int, channels: int, *trailing: int) -> tuple[int, ...]:
+    """Return the shape of an array of a continuous group.
+
+    Axis 0 holds the rows, axis 1 holds one entry per channel, and each
+    trailing axis follows. raw has shape (num_samples, channels) and the minmax
+    of a level has shape (bins, channels, 2).
+
+    Args:
+        rows: Samples or bins.
+        channels: Channels of the group.
+        *trailing: Lengths of the axes after the channel axis.
+
+    Raises:
+        ValueError: If channels is below 1.
+    """
+    if channels < 1:
+        raise ValueError(f"channels must be at least 1, got {channels}")
+    return (rows, channels, *trailing)
+
+
 def plan_levels(
     num_samples: int,
     rate_hz: float,

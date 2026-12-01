@@ -3,6 +3,7 @@ import pytest
 
 from timeseries_zarr.constants import level_widths
 from timeseries_zarr.planning import (
+    group_shape,
     level_bins,
     level_count,
     level_period_us,
@@ -191,6 +192,24 @@ def test_level_period_us_rejects_a_width_below_2(samples_per_bin):
 @pytest.mark.parametrize("num_samples", [0, 1, 10**12])
 def test_raw_shape_is_one_axis_of_samples(num_samples):
     assert raw_shape(num_samples) == (num_samples,)
+
+
+def test_group_shape_puts_the_channels_on_axis_1():
+    assert group_shape(1000, 8) == (1000, 8)
+
+
+def test_group_shape_appends_the_trailing_axes():
+    assert group_shape(300, 4, 2) == (300, 4, 2)
+
+
+def test_group_shape_keeps_a_group_with_no_rows():
+    assert group_shape(0, 3) == (0, 3)
+
+
+@pytest.mark.parametrize("channels", [0, -1])
+def test_group_shape_rejects_a_group_without_channels(channels):
+    with pytest.raises(ValueError, match="channels must be at least 1"):
+        group_shape(10, channels)
 
 
 def test_plan_levels_matches_building_blocks():

@@ -309,32 +309,42 @@ def create_nodes(
     return handles
 
 
-def shard_layout(array: Array[Any]) -> ShardLayout:
+def shard_layout(array: Array[Any], column: int | None = None) -> ShardLayout:
     """Return the layout that the shard writer needs to write array.
 
     The shard writer encodes one codec chain: the sharding codec over the bytes
     codec (little-endian) then either the zstd codec with no frame checksum or
     the blosc codec with cname zstd or lz4, bitshuffle, block size 0, and a
     typesize equal to the item size. The index uses the bytes and crc32c codecs
-    and sits at the end of the shard. Axes after the first are not chunked.
+    and sits at the end of the shard. Without a column, axes after the first
+    are not chunked. With a column, axis 1 is the channel axis, whose chunk and
+    shard length is 1, and the axes after it are not chunked.
     The sink of a shard writes the file under the root of a LocalStore, and
     calls set on any other store.
 
     Args:
         array: A v3 array in a writable store.
+        column: The index along axis 1 of the column to write, or None for
+            an array without a channel axis. The layout describes that
+            column, and shard i of it has the chunk key (i, column, 0, ...).
 
     Raises:
         ValueError: If the array is not a v3 array in a writable store, if its
-            codec chain is not the chain above, or if an axis after the first
-            is split into several chunks or shards.
+            codec chain is not the chain above, if an axis that the layout
+            keeps whole is split into several chunks or shards, or if column
+            is not an index along axis 1.
     """
-    chain = _check_chain(array, writer=True)
+    chain = _check_chain(array, writer=True, column=column)
     metadata = chain.metadata
     store = array.store_path.store
     if store.read_only:
         raise ValueError(f"the store of {array.path} is read-only")
     fill_value = np.asarray(metadata.fill_value).item()
-    trailing = (0,) * (len(array.shape) - 1)
+    trailing = (
+        (0,) * (len(array.shape) - 1)
+        if column is None
+        else (column, *(0,) * (len(array.shape) - 2))
+    )
     root = Path(store.root) if isinstance(store, LocalStore) else None
 
     def open_sink(index: int) -> ShardSink:
@@ -352,7 +362,7 @@ def shard_layout(array: Array[Any]) -> ShardLayout:
         dtype=chain.dtype,
         chunk_rows=chain.chunk_rows,
         chunks_per_shard=chain.chunks_per_shard,
-        trailing_shape=array.shape[1:],
+        trailing_shape=array.shape[1:] if column is None else array.shape[2:],
         length=array.shape[0],
         codec=chain.codec,
         fill_value=fill_value,
@@ -370,17 +380,22 @@ class _Chain(NamedTuple):
     chunks_per_shard: int
 
 
-def _check_chain(array: Array[Any], *, writer: bool) -> _Chain:
+def _check_chain(
+    array: Array[Any], *, writer: bool, column: int | None = None
+) -> _Chain:
     """Return the facts of array when it holds the chain shards.py writes.
 
-    The chain is v3 metadata and the codecs that _chunk_codec checks, with whole
-    rows in every chunk and shard.
+    The chain is v3 metadata and the codecs that _chunk_codec checks. Every
+    chunk and shard holds whole rows, or with a column, one channel of whole
+    rows.
 
     Args:
         array: The array to check.
         writer: Whether the shard writer will encode the array. A reader
             accepts any blosc shuffle and block size, and a writer needs
             bitshuffle and block size 0.
+        column: The column the shard writer will write, or None to check for
+            whole rows.
 
     Raises:
         ValueError: If the array is not that chain.
@@ -395,11 +410,30 @@ def _check_chain(array: Array[Any], *, writer: bool) -> _Chain:
     codec = _chunk_codec(array.path, metadata, dtype, writer=writer)
     chunks = array.chunks
     shards = array.shards
-    if shards is None or not (chunks[1:] == shards[1:] == array.shape[1:]):
-        raise ValueError(
-            f"{array.path} must hold whole rows in every chunk and shard, "
-            f"got shape {array.shape}, chunks {chunks}, shards {shards}"
-        )
+    shape = array.shape
+    if column is None:
+        if shards is None or not (chunks[1:] == shards[1:] == shape[1:]):
+            raise ValueError(
+                f"{array.path} must hold whole rows in every chunk and shard, "
+                f"got shape {shape}, chunks {chunks}, shards {shards}"
+            )
+    else:
+        if not shape[1:] or not 0 <= column < shape[1]:
+            raise ValueError(
+                f"{array.path} has shape {shape}; column {column} is not "
+                "an index along axis 1"
+            )
+        if (
+            shards is None
+            or chunks[1] != 1
+            or shards[1] != 1
+            or not chunks[2:] == shards[2:] == shape[2:]
+        ):
+            raise ValueError(
+                f"{array.path} must hold one channel of whole rows in every "
+                f"chunk and shard, got shape {shape}, chunks {chunks}, "
+                f"shards {shards}"
+            )
     return _Chain(metadata, dtype, codec, chunks[0], shards[0] // chunks[0])
 
 

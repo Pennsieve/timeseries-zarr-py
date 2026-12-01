@@ -1355,6 +1355,108 @@ def test_shard_layout_writes_shards_that_zarr_reads_from_a_memory_store():
     assert np.array_equal(zarr.open_array(store, path="raw")[:], values)
 
 
+def column_array(tmp_path, shape=(700, 3), dtype=np.float32, name="raw"):
+    group = open_group(tmp_path / "bundle")
+    chunks = (64, 1, *shape[2:])
+    shards = (256, 1, *shape[2:])
+    codec = ChunkCodec("zstd", 3)
+    return create_array(group, name, shape, dtype, chunks, shards, {}, codec)
+
+
+def test_shard_layout_reads_the_geometry_of_one_column(tmp_path):
+    layout = shard_layout(column_array(tmp_path), column=1)
+    assert layout.dtype == np.float32
+    assert layout.chunk_rows == 64
+    assert layout.chunks_per_shard == 4
+    assert layout.trailing_shape == ()
+    assert layout.length == 700
+
+
+def test_shard_layout_of_a_column_keeps_the_axes_after_the_channel_axis(
+    tmp_path,
+):
+    array = column_array(tmp_path, shape=(500, 3, 2), name="minmax")
+    layout = shard_layout(array, column=0)
+    assert layout.trailing_shape == (2,)
+
+
+@pytest.mark.parametrize(
+    ("shape", "key"),
+    [((700, 3), "1/2"), ((700, 3, 2), "1/2/0")],
+)
+def test_shard_layout_sink_keys_the_shard_of_a_column(tmp_path, shape, key):
+    array = column_array(tmp_path, shape=shape)
+    sink = shard_layout(array, column=2).open_sink(1)
+    sink.append(b"z")
+    sink.close()
+    assert (tmp_path / "bundle" / "raw" / "c" / key).read_bytes() == b"z"
+
+
+def test_shard_layout_sink_keys_the_shard_of_a_column_in_a_memory_store():
+    store = MemoryStore()
+    array = zarr.create_array(
+        store,
+        name="raw",
+        shape=(600, 3),
+        chunks=(64, 1),
+        shards=(256, 1),
+        dtype=np.float32,
+        compressors=zarr.codecs.ZstdCodec(level=3, checksum=False),
+    )
+    sink = shard_layout(array, column=1).open_sink(2)
+    sink.append(b"m")
+    sink.close()
+    assert (
+        sync(store.get("raw/c/2/1", default_buffer_prototype())).to_bytes()
+        == b"m"
+    )
+
+
+@pytest.mark.parametrize("column", [-1, 3, 10])
+def test_shard_layout_rejects_a_column_outside_the_channel_axis(
+    tmp_path, column
+):
+    array = column_array(tmp_path)
+    with pytest.raises(ValueError, match=f"column {column} is not an index"):
+        shard_layout(array, column=column)
+
+
+def test_shard_layout_rejects_a_column_of_a_rank_1_array(tmp_path):
+    with pytest.raises(ValueError, match="column 0 is not an index"):
+        shard_layout(sharded_array(tmp_path), column=0)
+
+
+def test_shard_layout_rejects_a_column_when_chunks_span_channels(tmp_path):
+    array = sharded_array(
+        tmp_path, shape=(700, 4), chunks=(64, 2), shards=(256, 4)
+    )
+    with pytest.raises(ValueError, match="one channel of whole rows"):
+        shard_layout(array, column=0)
+
+
+def test_shard_layout_rejects_a_column_when_shards_span_channels(tmp_path):
+    array = sharded_array(
+        tmp_path, shape=(700, 4), chunks=(64, 1), shards=(256, 2)
+    )
+    with pytest.raises(ValueError, match="one channel of whole rows"):
+        shard_layout(array, column=0)
+
+
+def test_shard_layout_rejects_a_column_when_the_pair_axis_is_split(tmp_path):
+    array = sharded_array(
+        tmp_path, shape=(700, 3, 2), chunks=(64, 1, 1), shards=(256, 1, 2)
+    )
+    with pytest.raises(ValueError, match="one channel of whole rows"):
+        shard_layout(array, column=0)
+
+
+def test_shard_layout_without_a_column_rejects_chunks_of_one_channel(
+    tmp_path,
+):
+    with pytest.raises(ValueError, match="whole rows in every chunk"):
+        shard_layout(column_array(tmp_path))
+
+
 def test_shard_layout_rejects_an_array_that_is_not_sharded():
     array = zarr.create_array(
         MemoryStore(), shape=(100,), chunks=(10,), dtype=np.float32

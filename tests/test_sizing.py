@@ -6,6 +6,7 @@ from timeseries_zarr.constants import (
     INNER_CHUNK_SAMPLES,
 )
 from timeseries_zarr.sizing import (
+    channel_sizing,
     channel_writer_bytes,
     chunk_and_shard,
     chunk_shape_for_level,
@@ -235,6 +236,36 @@ def test_member_sizing_differs_from_sizing_a_member_by_its_own_width():
     own_width = chunk_and_shard((100_000_000,), FLOAT32_BYTES)
     shared = member_sizing(level_sizing(100_000_000))
     assert own_width.shard_shape[0] == 2 * shared.shard_shape[0]
+
+
+def test_channel_sizing_gives_raw_one_channel_per_chunk_and_shard():
+    assert channel_sizing(raw_sizing(100_000_000)) == ChunkShard(
+        chunk_shape=(8192, 1), shard_shape=(4194304, 1)
+    )
+
+
+def test_channel_sizing_keeps_the_pair_axis_of_minmax():
+    assert channel_sizing(level_sizing(100_000_000)) == ChunkShard(
+        chunk_shape=(8192, 1, 2), shard_shape=(2097152, 1, 2)
+    )
+
+
+def test_channel_sizing_gives_a_member_the_row_counts_of_minmax():
+    minmax = channel_sizing(level_sizing(100_000_000))
+    member = channel_sizing(member_sizing(level_sizing(100_000_000)))
+    assert member == ChunkShard(chunk_shape=(8192, 1), shard_shape=(2097152, 1))
+    assert member.shard_shape[0] == minmax.shard_shape[0]
+
+
+def test_channel_sizing_follows_the_inner_length_and_shard_target():
+    sizing = channel_sizing(raw_sizing(10_000, 256, 4096))
+    assert sizing == ChunkShard(chunk_shape=(256, 1), shard_shape=(1024, 1))
+
+
+def test_channel_sizing_of_an_empty_array_takes_one_row():
+    assert channel_sizing(raw_sizing(0)) == ChunkShard(
+        chunk_shape=(1, 1), shard_shape=(1, 1)
+    )
 
 
 def test_channel_writer_bytes_at_the_defaults_with_8_levels_is_3_6_mib():

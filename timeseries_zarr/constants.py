@@ -71,6 +71,9 @@ WAVEFORM_MEAN_KEY: Final = "waveform_mean"
 TIME_DIMENSION: Final = "time"
 """Dimension name of a sample axis or a bin axis."""
 
+CHANNEL_DIMENSION: Final = "channel"
+"""Dimension name of the channel axis of a continuous group array."""
+
 RUN_DIMENSION: Final = "run"
 """Dimension name of the per-run axis."""
 

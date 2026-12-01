@@ -1,3 +1,4 @@
+import inspect
 import resource
 import struct
 from concurrent.futures import ThreadPoolExecutor
@@ -8,6 +9,8 @@ import numpy as np
 import pytest
 import zarr
 from numcodecs.zstd import Zstd
+from zarr.codecs import BloscCodec, BytesCodec, ShardingCodec, ZstdCodec
+from zarr.storage import LocalStore
 
 from timeseries_zarr.shards import (
     AppendBudget,
@@ -20,7 +23,7 @@ from timeseries_zarr.shards import (
     ShardLayout,
     ShardWriter,
 )
-from timeseries_zarr.zarr_io import create_array, open_group
+from timeseries_zarr.zarr_io import create_array, open_group, shard_layout
 
 MISSING = 2**64 - 1
 CHUNK_ROWS = 64
@@ -710,3 +713,117 @@ def test_zarr_reads_back_the_shards_it_did_not_write(tmp_path, dtype, trailing):
     writer.finish()
     stored = zarr.open_array(tmp_path / "bundle" / "a", mode="r")
     assert np.array_equal(stored[:], values)
+
+
+COLUMNS = 3
+COLUMN_ROWS = SHARD_ROWS + CHUNK_ROWS + 5
+COLUMN_CODECS = [
+    pytest.param(
+        ChunkCodec("blosc", 3, "zstd"),
+        lambda size: BloscCodec(
+            typesize=size,
+            cname="zstd",
+            clevel=3,
+            shuffle="bitshuffle",
+            blocksize=0,
+        ),
+        id="blosc-zstd",
+    ),
+    pytest.param(
+        ChunkCodec("zstd", 3),
+        lambda size: ZstdCodec(level=3, checksum=False),
+        id="zstd",
+    ),
+]
+COLUMN_ARRAYS = [
+    pytest.param(np.float32, (), id="raw"),
+    pytest.param(np.float32, (2,), id="minmax"),
+    pytest.param(np.uint32, (), id="count"),
+]
+
+
+def zarr_whole_array(path, shape, dtype, compressor, values):
+    """Write values as one array whose shards hold one channel each."""
+    sharding = ShardingCodec(
+        chunk_shape=(CHUNK_ROWS, 1, *shape[2:]),
+        codecs=[BytesCodec(endian="little"), compressor],
+        subchunk_write_order="lexicographic",
+    )
+    fill = float("nan") if np.issubdtype(dtype, np.floating) else 0
+    array = zarr.create_array(
+        LocalStore(path),
+        name="a",
+        shape=shape,
+        chunks=(SHARD_ROWS, 1, *shape[2:]),
+        dtype=dtype,
+        serializer=sharding,
+        compressors=None,
+        filters=None,
+        fill_value=fill,
+        dimension_names=("time", "channel", *[None] * (len(shape) - 2)),
+    )
+    array[:] = values
+    return array
+
+
+def column_written_array(path, shape, dtype, codec, values):
+    """Write each column of values through ArrayWriter of its own."""
+    group = open_group(path)
+    array = create_array(
+        group,
+        "a",
+        shape,
+        dtype,
+        (CHUNK_ROWS, 1, *shape[2:]),
+        (SHARD_ROWS, 1, *shape[2:]),
+        {},
+        codec,
+        dimension_names=("time", "channel", *[None] * (len(shape) - 2)),
+    )
+    for column in range(shape[1]):
+        writer = ArrayWriter(shard_layout(array, column=column))
+        writer.push(values[:, column])
+        writer.finish()
+    return array
+
+
+needs_write_order = pytest.mark.skipif(
+    "subchunk_write_order" not in inspect.signature(ShardingCodec).parameters,
+    reason="the installed zarr has no subchunk_write_order",
+)
+
+
+@needs_write_order
+@pytest.mark.parametrize(("codec", "compressor"), COLUMN_CODECS)
+@pytest.mark.parametrize(("dtype", "trailing"), COLUMN_ARRAYS)
+def test_column_shards_equal_the_bytes_zarr_writes_for_the_whole_array(
+    tmp_path, codec, compressor, dtype, trailing
+):
+    shape = (COLUMN_ROWS, COLUMNS, *trailing)
+    values = make_values(COLUMN_ROWS * COLUMNS, dtype, trailing).reshape(shape)
+    zarr_whole_array(
+        tmp_path / "zarr",
+        shape,
+        dtype,
+        compressor(np.dtype(dtype).itemsize),
+        values,
+    )
+    column_written_array(tmp_path / "ours", shape, dtype, codec, values)
+    assert shard_files(tmp_path / "ours" / "a") == shard_files(
+        tmp_path / "zarr" / "a"
+    )
+    assert len(shard_files(tmp_path / "ours" / "a")) == 2 * COLUMNS
+
+
+@pytest.mark.parametrize(("dtype", "trailing"), COLUMN_ARRAYS)
+def test_zarr_reads_back_the_arrays_that_were_written_by_column(
+    tmp_path, dtype, trailing
+):
+    shape = (COLUMN_ROWS, COLUMNS, *trailing)
+    values = make_values(COLUMN_ROWS * COLUMNS, dtype, trailing).reshape(shape)
+    column_written_array(
+        tmp_path, shape, dtype, ChunkCodec("blosc", 3, "zstd"), values
+    )
+    reopened = zarr.open_group(LocalStore(tmp_path), mode="r")["a"]
+    assert np.array_equal(reopened[:], values)
+    assert np.array_equal(reopened[:, 1], values[:, 1])
