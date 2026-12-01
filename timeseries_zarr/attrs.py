@@ -11,7 +11,7 @@ import copy
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -36,6 +36,7 @@ _NONNEGATIVE_TIME = "an integer from 0 to 2^53 - 1"
 _POSITIVE_TIME = "an integer from 1 to 2^53 - 1"
 _STRING_LIST = "a non-empty list of strings"
 _OBJECT = "an object"
+_OBJECT_LIST = "a non-empty list of objects"
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +60,40 @@ class ContinuousAttrs:
     rate_hz: float
     offset_us: int
     provenance: Mapping[str, object] | None
+
+
+@dataclass(frozen=True, slots=True)
+class GroupChannelAttrs:
+    """One channel object of a continuous group.
+
+    Attributes:
+        name: Channel name.
+        id: Channel id, or None to omit it.
+        unit: Unit of the samples of the channel.
+        provenance: Provenance object, or None to omit it. A parsed value is
+            read-only.
+    """
+
+    name: str
+    id: str | None
+    unit: str
+    provenance: Mapping[str, object] | None
+
+
+@dataclass(frozen=True, slots=True)
+class ContinuousGroupAttrs:
+    """Parsed tsz fields of a continuous group.
+
+    Attributes:
+        rate_hz: Sample rate of every channel in hertz.
+        offset_us: Time of sample 0 in microseconds from the reference time.
+            May be negative.
+        channels: One object per column of raw, in column order.
+    """
+
+    rate_hz: float
+    offset_us: int
+    channels: tuple[GroupChannelAttrs, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +241,55 @@ def continuous_channel_attrs(
     if provenance is not None:
         fields["provenance"] = provenance
     return _tsz(fields)
+
+
+def continuous_group_attrs(
+    rate_hz: float,
+    offset_us: int,
+    channels: Sequence[GroupChannelAttrs],
+) -> dict[str, object]:
+    """Return the group attributes for a continuous group.
+
+    A channel object holds name and unit, plus id and provenance when set.
+
+    Args:
+        rate_hz: Sample rate of every channel in hertz.
+        offset_us: Time of sample 0 in microseconds from the reference time.
+            May be negative.
+        channels: One object per column of raw, in column order.
+
+    Raises:
+        ValueError: If channels is empty, rate_hz is not finite and above 0,
+            offset_us is outside (-2^53, 2^53), or a provenance is not a JSON
+            object of finite values.
+    """
+    if not channels:
+        raise ValueError("a continuous group needs at least one channel")
+    if not math.isfinite(rate_hz) or rate_hz <= 0:
+        raise ValueError(
+            f"rate_hz must be finite and positive, got {rate_hz!r}"
+        )
+    check_time_us(offset_us, "offset_us")
+    objects: list[dict[str, object]] = []
+    for channel in channels:
+        check_provenance(channel.provenance)
+        fields: dict[str, object] = {
+            "name": channel.name,
+            "unit": channel.unit,
+        }
+        if channel.id is not None:
+            fields["id"] = channel.id
+        if channel.provenance is not None:
+            fields["provenance"] = channel.provenance
+        objects.append(fields)
+    return _tsz(
+        {
+            "kind": "continuous",
+            "rate_hz": rate_hz,
+            "offset_us": offset_us,
+            "channels": objects,
+        }
+    )
 
 
 def label_count(num_names: int | None, largest_label: int | None) -> int:
@@ -666,6 +750,54 @@ def parse_continuous_attrs(
         rate_hz=_positive_number(fields, "rate_hz", where),
         offset_us=_time(fields, "offset_us", where, 0),
         provenance=_optional_object(fields, "provenance", where),
+    )
+
+
+def parse_continuous_group_attrs(
+    attributes: Mapping[str, object], where: str
+) -> ContinuousGroupAttrs:
+    """Return the tsz fields of a continuous group.
+
+    The offset_us field defaults to 0 and may be negative. An error about a
+    channel object names its key as channels[k].key.
+
+    Args:
+        attributes: The zarr attributes of the group.
+        where: Node name for the error message.
+
+    Raises:
+        ValueError: If rate_hz or channels is absent, channels is empty, or a
+            key holds a value outside its type or range.
+    """
+    fields = tsz_fields(attributes, where)
+    rate_hz = _positive_number(fields, "rate_hz", where)
+    offset_us = _time(fields, "offset_us", where, 0)
+    objects = _required(fields, "channels", where, _OBJECT_LIST)
+    if not isinstance(objects, list | tuple) or not objects:
+        raise _invalid(where, "channels", _OBJECT_LIST, objects)
+    channels = tuple(
+        _group_channel(item, k, where) for k, item in enumerate(objects)
+    )
+    return ContinuousGroupAttrs(rate_hz, offset_us, channels)
+
+
+def _group_channel(item: object, k: int, where: str) -> GroupChannelAttrs:
+    """Return the channel object at index k of a group's channels list.
+
+    Raises:
+        ValueError: If item is not an object, lacks name or unit, or holds a
+            value outside the type of its key.
+    """
+    prefix = f"channels[{k}]"
+    if not isinstance(item, Mapping):
+        raise _invalid(where, prefix, _OBJECT, item)
+    # The helpers name the key they read, so the keys carry the index.
+    keyed = {f"{prefix}.{key}": value for key, value in item.items()}
+    return GroupChannelAttrs(
+        name=_string(keyed, f"{prefix}.name", where),
+        id=_optional_string(keyed, f"{prefix}.id", where),
+        unit=_string(keyed, f"{prefix}.unit", where),
+        provenance=_optional_object(keyed, f"{prefix}.provenance", where),
     )
 
 

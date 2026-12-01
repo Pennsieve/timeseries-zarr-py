@@ -9,15 +9,19 @@ import zarr
 
 from timeseries_zarr.attrs import (
     ContinuousAttrs,
+    ContinuousGroupAttrs,
     CountLevelAttrs,
     EventAttrs,
+    GroupChannelAttrs,
     WaveformAttrs,
     continuous_channel_attrs,
+    continuous_group_attrs,
     event_channel_attrs,
     label_count,
     level_group_attrs,
     parse_channel_kind,
     parse_continuous_attrs,
+    parse_continuous_group_attrs,
     parse_count_level_attrs,
     parse_event_attrs,
     parse_level_attrs,
@@ -1041,3 +1045,178 @@ def test_label_count_is_one_more_than_the_largest_label_without_names():
 
 def test_label_count_is_1_without_names_and_without_labels():
     assert label_count(None, None) == 1
+
+
+_LA4 = GroupChannelAttrs("LA4", "N:channel:7f3a", "uV", None)
+_LA5 = GroupChannelAttrs("LA5", None, "uV", {"software": "acquire 4.1"})
+_GROUP = {
+    "kind": "continuous",
+    "rate_hz": 512.0,
+    "channels": [{"name": "LA4", "unit": "uV"}],
+}
+
+
+def test_continuous_group_attrs_nests_every_key_under_tsz():
+    assert continuous_group_attrs(2000.0, 500_000, [_LA4, _LA5]) == {
+        "tsz": {
+            "kind": "continuous",
+            "rate_hz": 2000.0,
+            "offset_us": 500_000,
+            "channels": [
+                {"name": "LA4", "unit": "uV", "id": "N:channel:7f3a"},
+                {
+                    "name": "LA5",
+                    "unit": "uV",
+                    "provenance": {"software": "acquire 4.1"},
+                },
+            ],
+        }
+    }
+
+
+def test_continuous_group_attrs_rejects_an_empty_channel_list():
+    with pytest.raises(ValueError, match="at least one channel"):
+        continuous_group_attrs(512.0, 0, [])
+
+
+@pytest.mark.parametrize("rate_hz", [0.0, -1.0, float("nan"), float("inf")])
+def test_continuous_group_attrs_rejects_a_rate_that_is_not_finite_and_positive(
+    rate_hz,
+):
+    with pytest.raises(ValueError, match="rate_hz"):
+        continuous_group_attrs(rate_hz, 0, [_LA4])
+
+
+@pytest.mark.parametrize("offset_us", [TIME_LIMIT_US, -TIME_LIMIT_US])
+def test_continuous_group_attrs_rejects_an_offset_at_the_time_limit(offset_us):
+    with pytest.raises(ValueError, match="offset_us"):
+        continuous_group_attrs(512.0, offset_us, [_LA4])
+
+
+def test_continuous_group_attrs_keeps_a_negative_offset():
+    attrs = continuous_group_attrs(512.0, -32_000, [_LA4])
+    assert attrs["tsz"]["offset_us"] == -32_000
+
+
+@pytest.mark.parametrize(
+    "provenance", ["acquire", [1], {"gain": float("nan")}, {"bad": object()}]
+)
+def test_continuous_group_attrs_rejects_a_provenance_that_json_cannot_store(
+    provenance,
+):
+    channels = [_LA4, GroupChannelAttrs("LA5", None, "uV", provenance)]
+    with pytest.raises(ValueError, match="provenance"):
+        continuous_group_attrs(512.0, 0, channels)
+
+
+def test_parse_continuous_group_attrs_reads_back_what_the_builder_writes():
+    attributes = continuous_group_attrs(2000.0, 500_000, [_LA4, _LA5])
+    parsed = parse_continuous_group_attrs(_stored(attributes), "group 0")
+    assert parsed == ContinuousGroupAttrs(2000.0, 500_000, (_LA4, _LA5))
+    assert parsed.channels[1].provenance == {"software": "acquire 4.1"}
+
+
+def test_parse_continuous_group_attrs_defaults_the_offset_and_optional_keys():
+    parsed = parse_continuous_group_attrs({"tsz": _GROUP}, "group 0")
+    assert parsed == ContinuousGroupAttrs(
+        512.0, 0, (GroupChannelAttrs("LA4", None, "uV", None),)
+    )
+
+
+def test_parse_continuous_group_attrs_returns_an_integer_rate_as_a_float():
+    parsed = parse_continuous_group_attrs(
+        {"tsz": {**_GROUP, "rate_hz": 30000}}, "group 0"
+    )
+    assert type(parsed.rate_hz) is float
+
+
+def test_parse_continuous_group_attrs_ignores_unknown_keys():
+    channel = {"name": "LA4", "unit": "uV", "color": "red"}
+    attributes = {"tsz": {**_GROUP, "montage": 1, "channels": [channel]}}
+    assert parse_continuous_group_attrs(attributes, "group 0") == (
+        parse_continuous_group_attrs({"tsz": _GROUP}, "group 0")
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expectation"),
+    [
+        ("rate_hz", 0, "a finite number above 0"),
+        ("rate_hz", "512", "a finite number above 0"),
+        ("offset_us", 1.5, _ANY_INTEGER),
+        ("offset_us", TIME_LIMIT_US, _ANY_INTEGER),
+        ("channels", None, "a non-empty list of objects"),
+        ("channels", [], "a non-empty list of objects"),
+        ("channels", {"name": "LA4"}, "a non-empty list of objects"),
+    ],
+)
+def test_parse_continuous_group_attrs_rejects_an_invalid_group_key(
+    key, value, expectation
+):
+    attributes = {"tsz": {**_GROUP, key: value}}
+    with pytest.raises(
+        ValueError, match=_invalid("group 0", key, expectation, value)
+    ):
+        parse_continuous_group_attrs(attributes, "group 0")
+
+
+@pytest.mark.parametrize(
+    ("key", "expectation"),
+    [
+        ("rate_hz", "a finite number above 0"),
+        ("channels", "a non-empty list of objects"),
+    ],
+)
+def test_parse_continuous_group_attrs_rejects_a_missing_group_key(
+    key, expectation
+):
+    fields = {name: value for name, value in _GROUP.items() if name != key}
+    with pytest.raises(ValueError, match=_missing("group 0", key, expectation)):
+        parse_continuous_group_attrs({"tsz": fields}, "group 0")
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expectation"),
+    [
+        ("name", 4, "a string"),
+        ("unit", None, "a string"),
+        ("id", 7, "a string"),
+        ("provenance", [1, 2], "an object"),
+    ],
+)
+def test_parse_continuous_group_attrs_names_the_key_of_a_bad_channel(
+    key, value, expectation
+):
+    channels = [{"name": "LA4", "unit": "uV"}, {**_GROUP["channels"][0]}]
+    channels[1][key] = value
+    attributes = {"tsz": {**_GROUP, "channels": channels}}
+    with pytest.raises(
+        ValueError,
+        match=_invalid("group 0", f"channels[1].{key}", expectation, value),
+    ):
+        parse_continuous_group_attrs(attributes, "group 0")
+
+
+@pytest.mark.parametrize("key", ["name", "unit"])
+def test_parse_continuous_group_attrs_names_a_missing_channel_key(key):
+    channel = {
+        name: v for name, v in _GROUP["channels"][0].items() if name != key
+    }
+    attributes = {"tsz": {**_GROUP, "channels": [channel]}}
+    with pytest.raises(
+        ValueError, match=_missing("group 0", f"channels[0].{key}", "a string")
+    ):
+        parse_continuous_group_attrs(attributes, "group 0")
+
+
+def test_parse_continuous_group_attrs_rejects_a_channel_that_is_not_an_object():
+    attributes = {"tsz": {**_GROUP, "channels": ["LA4"]}}
+    with pytest.raises(
+        ValueError, match=_invalid("group 0", "channels[0]", "an object", "LA4")
+    ):
+        parse_continuous_group_attrs(attributes, "group 0")
+
+
+def test_parse_continuous_group_attrs_rejects_a_group_without_tsz():
+    with pytest.raises(ValueError, match="group 0: tsz is missing"):
+        parse_continuous_group_attrs({}, "group 0")
