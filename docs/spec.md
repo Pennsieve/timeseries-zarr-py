@@ -710,20 +710,23 @@ report a missing object as absent rather than as an error.
 
 ### 8.1. Producers
 
-A conforming producer writes bundles that satisfy every requirement on a bundle in
-sections 2 through 7, 9, and 10, and that pass full validation (section 8.4). The
-following requirements cannot be checked by a validator and rest on the producer:
-the requirement of section 10 on the attributes of Zarr nodes; one channel per
-sample rate (section 4.2); the conversion to microvolts (section 6.3); `W` at least
-the length in bytes of the longest text (section 5.5); and `waveform_mean` of a
-channel without `waveforms` (section 5.6).
+A conforming producer writes bundles that satisfy every requirement on a bundle
+in sections 2 through 7, 9, and 10, and that pass full validation (section 8.4).
+The following requirements cannot be checked by a validator and rest on the
+producer: the requirement of section 10 on the attributes of Zarr nodes; that
+the channels of a continuous group were recorded on the sample grid its
+`rate_hz`, `offset_us`, and `runs` state (section 4.2); the conversion to
+microvolts (section 6.3); `W` at least the length in bytes of the longest text
+(section 5.5); and `waveform_mean` of a channel without `waveforms` (section
+5.6).
 
 ### 8.2. Readers
 
 A conforming reader reads every conforming bundle whose `version` has the major
 version it implements (section 9), ignores what section 3.3 says to ignore, and
-rejects a root `zarr.json` that lacks `consolidated_metadata` or carries a major
-version it does not implement. A reader MAY accept a bundle that violates another
+rejects a root `zarr.json` that lacks `consolidated_metadata`, a root
+`zarr.json` that carries a major version it does not implement, and a continuous
+group whose `raw` has rank 1. A reader MAY accept a bundle that violates another
 requirement of this document.
 
 ### 8.3. Structural validation
@@ -746,16 +749,21 @@ requirements of section 7.6. It checks the following.
 - The `attributes` of the root, of each channel group, of each level group, and of
   `waveforms` and `waveform_mean` contain a `tsz` object. No other Zarr node has a
   `tsz` key. Only the root `tsz` has `version`.
-- The channel groups have the integer names `0` through `C - 1`, and no other child
-  of the root has an integer name. Each channel group carries a valid `kind` and the
-  attributes of section 6.3 that the kind requires, with the stated types and ranges.
-  `label_names`, when present, holds at least one string. `max_duration_us` exists
-  exactly when `durations` exists.
-- `offset_us` of a channel or a count level, `period_us` of a count level, and
-  `max_duration_us` are JSON integers in `(-2^53, 2^53)`. `rate_hz` is finite and
-  greater than 0. The grid time of sample `N - 1`, the time of the last sample of
-  every run, and the end of the last bin of every count level lie in
-  `(-2^53, 2^53)`.
+- Every child of the root with an integer name is a group. The first channel
+  group is named `0`, and the group after a channel group named `f` is named
+  `f + C`, where `C` is the length of its `channels` attribute for a continuous
+  group and 1 for an event channel. Each channel group carries a valid `kind`
+  and the attributes of section 6.3 that the kind requires, with the stated
+  types and ranges. The `channels` attribute of a continuous group is a
+  non-empty array whose length equals the number of columns of `raw`. Each
+  channel object has a string `name` and a string `unit`, and a string `id` and
+  an object `provenance` when present. `label_names`, when present, holds at
+  least one string. `max_duration_us` exists exactly when `durations` exists.
+- `offset_us` of a continuous group or a count level, `period_us` of a count
+  level, and `max_duration_us` are JSON integers in `(-2^53, 2^53)`. `rate_hz`
+  is finite and greater than 0. The grid time of sample `N - 1`, the time of the
+  last sample of every run, and the end of the last bin of every count level lie
+  in `(-2^53, 2^53)`.
 - Every child of a channel group whose name matches `[1-9][0-9]*` is a level group
   (section 3.3). Level groups are named `1` through `K`, or `1` through `J` for count
   levels, with no gaps, and each carries `period_us`. A continuous level does not carry
@@ -765,12 +773,15 @@ requirements of section 7.6. It checks the following.
   `period_us`, at most `events[0]`, and present when `events[0] < 0`, and `count` has
   the bin count of section 5.7. The RECOMMENDED factor of 4 and the SHOULD on
   `period_us` of level 1 in section 5.7 are not checked.
-- Every array in sections 4.1 and 5.1 that is required is present, and every array
-  present has the shape, dtype, fill value, chunk grid, chunk key encoding, and codec
-  chain of sections 4.1, 5.1, 7.1, 7.2, and 7.3. `W >= 1` and `P >= 1`. All members
-  of one level have the same number of rows, `ceil(N / s_k)` for level `k` of a
-  continuous channel. A channel with `N = 0` holds no `runs` and no levels, and a
-  channel with `n = 0` holds no count levels.
+- Every array in sections 4.1 and 5.1 that is required is present, and every
+  array present has the shape, dtype, fill value, chunk grid, chunk key
+  encoding, and codec chain of sections 4.1, 5.1, 7.1, 7.2, and 7.3, with `C`
+  the length of `channels`. A `blosc` codec declares `typesize` equal to the
+  size of the dtype in bytes and a `cname` of `zstd` or `lz4`. `W >= 1` and
+  `P >= 1`. All members of one level have the same number of rows,
+  `ceil(N / s_k)` for level `k` of a continuous group, and the same `C` columns.
+  A group with `N = 0` holds no `runs` and no levels, and a channel with `n = 0`
+  holds no count levels.
 - When `runs` exists, it satisfies section 4.2, and every value of its column 2 lies
   in `(-2^53, 2^53)`.
 - `events` is non-decreasing, and every value in `events`, `durations`, and
@@ -781,7 +792,8 @@ requirements of section 7.6. It checks the following.
   `event_sample` in `[0, P)`, and agree on `P`, `period_us`, and `event_sample`
   when both exist.
 - Every row of `text` is valid UTF-8 containing no zero byte, followed by zero
-  bytes. `M = ceil(C / 8)`, and no bit of `channels` at a position `>= C` is set.
+  bytes. `M = ceil(C / 8)`, where `C` is the total number of channels in the
+  bundle, and no bit of `channels` at a position `>= C` is set.
 - Every chunk of `runs`, of every per-event column, and of `waveform_mean` is
   present (section 7.3).
 - `recording.json`, when present, is a JSON object. `subject`, `session`, and
@@ -794,18 +806,18 @@ Full validation performs structural validation and in addition reads `raw`, ever
 level member, `waveforms`, and `waveform_mean`, and checks the following. Values
 compare as numbers, except that NaN equals NaN and `-0.0` equals `+0.0`.
 
-- Every sample of `raw` outside a run is NaN (section 4.2).
+- Every sample of `raw` outside a run is NaN in every column (section 4.2).
 - `count` and `minmax` of every continuous level equal the values section 4.4
-  defines, exactly.
+  defines for every column, exactly.
 - Every count level `count` equals the values section 5.7 defines, exactly.
-- `mean` and `var` of every continuous level, and `waveform_mean` when `waveforms`
-  exists, are within tolerance of the values sections 4.4 and 5.6 define, recomputed
-  in binary64. A validator SHOULD sum with an error far below the tolerance, for
-  example by pairwise summation. Let `ref` be the recomputed value, `v` the stored
-  value, and `max_abs` the largest absolute finite sample among the samples `ref` is
-  defined over. When `ref` is NaN, `v` passes if and only if `v` is NaN. When `ref`
-  rounds to `+infinity` as a `float32`, `v` passes if and only if `v` is
-  `+infinity`. Otherwise `v` passes if and only if it is finite and:
+- `mean` and `var` of every continuous level, in every column, and
+  `waveform_mean` when `waveforms` exists, are within tolerance of the values
+  sections 4.4 and 5.6 define, recomputed in binary64. A validator SHOULD sum
+  with an error far below the tolerance, for example by pairwise summation. Let
+  `ref` be the recomputed value, `v` the stored value, and `max_abs` the largest
+  absolute finite sample among the samples `ref` is defined over. When `ref` is
+  NaN, `v` passes if and only if `v` is NaN. When `ref` rounds to `+infinity` as
+  a `float32`, `v` passes if and only if `v` is `+infinity`. Otherwise `v` passes if and only if it is finite and:
     - for `mean` and `waveform_mean`: `|v - ref| <= 2^-20 * max_abs + 2^-149`;
     - for `var`: `|v - ref| <= 2^-20 * max(ref, 2^-20 * max_abs^2) + 2^-149`.
 
@@ -892,7 +904,9 @@ This appendix is informative.
 }
 ```
 
-### A.2. Continuous channel group
+### A.2. Continuous group
+
+A continuous group of 2 channels, at channel indices 0 and 1:
 
 ```json
 {
@@ -901,11 +915,12 @@ This appendix is informative.
   "attributes": {
     "tsz": {
       "kind": "continuous",
-      "name": "LA4",
-      "id": "N:channel:7f3a",
       "rate_hz": 2000.0,
       "offset_us": 0,
-      "unit": "uV"
+      "channels": [
+        {"name": "LA4", "unit": "uV", "id": "N:channel:7f3a"},
+        {"name": "LA5", "unit": "uV"}
+      ]
     }
   }
 }
@@ -931,7 +946,9 @@ This appendix is informative.
 
 ### A.4. Level groups
 
-Level 1 of a continuous channel at 2000 Hz with 4 samples per bin:
+Level 1 of a continuous group at 2000 Hz with 4 samples per bin. For a group of
+2 channels with `N = 900000`, level 1 holds `minmax` of shape `(225000, 2, 2)`
+and `count` of shape `(225000, 2)`:
 
 ```json
 {
@@ -943,7 +960,7 @@ Level 1 of a continuous channel at 2000 Hz with 4 samples per bin:
 }
 ```
 
-Level 1 of a continuous channel at 30000 Hz with 4 samples per bin. The nearest
+Level 1 of a continuous group at 30000 Hz with 4 samples per bin. The nearest
 integer to `133.33333333333334 * 30000 / 1e6` is 4:
 
 ```json
@@ -985,22 +1002,33 @@ A count level whose events begin 32 ms before the reference time:
 
 ### A.6. A sharded level member
 
+The `minmax` array of level 1 of a continuous group of 16 channels, with 8
+channels in each inner chunk, 16 inner chunks in the time direction of each
+shard, and the `blosc` codec:
+
 ```json
 {
   "zarr_format": 3,
   "node_type": "array",
-  "shape": [900000, 2],
+  "shape": [225000, 16, 2],
   "data_type": "float32",
   "fill_value": "NaN",
-  "dimension_names": ["time", null],
-  "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [262144, 2]}},
+  "dimension_names": ["time", "channel", null],
+  "chunk_grid": {
+    "name": "regular",
+    "configuration": {"chunk_shape": [131072, 16, 2]}
+  },
   "chunk_key_encoding": {"name": "default"},
   "codecs": [{
     "name": "sharding_indexed",
     "configuration": {
-      "chunk_shape": [8192, 2],
-      "codecs": [{"name": "bytes", "configuration": {"endian": "little"}},
-                 {"name": "zstd", "configuration": {"level": 3, "checksum": false}}],
+      "chunk_shape": [8192, 8, 2],
+      "codecs": [
+        {"name": "bytes", "configuration": {"endian": "little"}},
+        {"name": "blosc", "configuration": {
+          "cname": "zstd", "clevel": 3, "shuffle": "bitshuffle",
+          "typesize": 4, "blocksize": 0}}
+      ],
       "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}},
                        {"name": "crc32c"}],
       "index_location": "end"
@@ -1025,3 +1053,4 @@ A count level whose events begin 32 ms before the reference time:
 | revision | date | description |
 |---|---|---|
 | 1.0 (draft) | 2026-10-29 | First versioned release. Namespaced attributes, level groups with `minmax`, `count`, `mean`, `var` over finite samples, event channels with `text` and `channels` columns, count levels, `runs`, `recording.json`, a codec profile, and two conformance levels. |
+| 1.0 (draft) | 2026-12-01 | Continuous groups: one `raw` array of shape `(N, C)` for the channels that share a sample grid, described by the `channels` attribute. Blosc codec. Channel and time chunk layouts. |
