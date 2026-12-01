@@ -19,6 +19,7 @@ from zarr.storage import StorePath
 from timeseries_zarr.types import Finding
 
 _ENDIAN = "little"
+_BLOSC_CNAMES = ("zstd", "lz4")
 _EMPTY_ENTRY = 2**64 - 1
 _INDEX_ENTRY_BYTES = 16
 _INDEX_CHECKSUM_BYTES = 4
@@ -89,19 +90,39 @@ def _bytes_problem(config: Mapping[str, Any], itemsize: int) -> str | None:
     return f'the bytes codec has endian {endian!r}, expected "{_ENDIAN}"'
 
 
-def _chain_problem(codecs: object, itemsize: int) -> str | None:
-    """Return what is wrong with a chain of bytes and zstd, or None.
+def _blosc_problem(config: Mapping[str, Any], itemsize: int) -> str | None:
+    """Return what is wrong with a blosc codec of a dtype, or None."""
+    typesize = config.get("typesize")
+    if not is_integer(typesize) or typesize != itemsize:
+        return (
+            f"the blosc codec must declare typesize {itemsize}, got "
+            f"{typesize!r}"
+        )
+    cname = config.get("cname")
+    if cname not in _BLOSC_CNAMES:
+        return f"the blosc codec must use cname zstd or lz4, got {cname!r}"
+    return None
 
-    A valid chain is bytes, optionally followed by zstd. The endian
-    configuration of bytes may be absent for a one-byte dtype.
+
+def _chain_problem(codecs: object, itemsize: int) -> str | None:
+    """Return what is wrong with a chain of bytes and a compressor, or None.
+
+    A valid chain is bytes, optionally followed by zstd or by blosc. The
+    endian configuration of bytes may be absent for a one-byte dtype. A blosc
+    codec declares a typesize equal to the item size and the cname zstd or lz4.
     """
     if not isinstance(codecs, list) or not codecs:
         return "the codec chain must be a non-empty list"
     names = _names(codecs)
-    if names not in (["bytes"], ["bytes", "zstd"]):
+    if names not in (["bytes"], ["bytes", "zstd"], ["bytes", "blosc"]):
         return (
-            f"the codec chain must be bytes, then optionally zstd, got {names}"
+            "the codec chain must be bytes, then optionally zstd or blosc, "
+            f"got {names}"
         )
+    if names[-1] == "blosc":
+        problem = _blosc_problem(_codec_parts(codecs[1])[1], itemsize)
+        if problem is not None:
+            return problem
     return _bytes_problem(_codec_parts(codecs[0])[1], itemsize)
 
 

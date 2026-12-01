@@ -234,3 +234,44 @@ def test_an_unsharded_array_checks_each_chunk_key(root, tmp_path):
         "chunk c/1",
         "chunk c/2",
     ]
+
+
+def _with_blosc(node, **changes):
+    blosc = {"typesize": 4, "cname": "zstd", "clevel": 3, "shuffle": "shuffle"}
+    blosc.update(changes)
+    chain = node["codecs"][0]["configuration"]["codecs"]
+    chain[1] = {"name": "blosc", "configuration": blosc}
+    return node
+
+
+@pytest.mark.parametrize(
+    ("dtype", "itemsize"), [("float32", 4), ("int64", 8), ("uint8", 1)]
+)
+def test_a_blosc_chain_with_the_item_size_as_typesize_is_accepted(
+    root, tmp_path, dtype, itemsize
+):
+    _make(root, "a", 30, dtype=dtype)
+    node = _with_blosc(_node(tmp_path / "bundle", "a"), typesize=itemsize)
+    layout, findings = check_array("a", node, dtype, itemsize, (None,), "5.1")
+    assert findings == []
+    assert layout is not None
+
+
+def test_a_blosc_chain_with_another_typesize_is_a_finding(root, tmp_path):
+    _make(root, "a", 30)
+    node = _with_blosc(_node(tmp_path / "bundle", "a"), typesize=8)
+    layout, findings = check_array("a", node, "float32", 4, (None,), "4.1")
+    assert layout is None
+    assert [(f.section, f.message) for f in findings] == [
+        ("7.2", "the blosc codec must declare typesize 4, got 8")
+    ]
+
+
+def test_a_blosc_chain_with_another_compressor_is_a_finding(root, tmp_path):
+    _make(root, "a", 30)
+    node = _with_blosc(_node(tmp_path / "bundle", "a"), cname="snappy")
+    layout, findings = check_array("a", node, "float32", 4, (None,), "4.1")
+    assert layout is None
+    assert [(f.section, f.message) for f in findings] == [
+        ("7.2", "the blosc codec must use cname zstd or lz4, got 'snappy'")
+    ]

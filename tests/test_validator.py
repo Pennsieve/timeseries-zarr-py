@@ -229,6 +229,52 @@ def test_an_unsharded_chain_is_accepted(bundle):
     assert validate_bundle(bundle) == []
 
 
+def blosc_chain(**changes):
+    """Return a change that sets a bytes then blosc chain on the inner codecs."""
+    blosc = {
+        "typesize": 4,
+        "cname": "zstd",
+        "clevel": 3,
+        "shuffle": "bitshuffle",
+        "blocksize": 0,
+    }
+    blosc.update(changes)
+    chain = [
+        {"name": "bytes", "configuration": {"endian": "little"}},
+        {"name": "blosc", "configuration": blosc},
+    ]
+    return inner_codecs(lambda config: config.update(codecs=chain))
+
+
+@pytest.mark.parametrize("cname", ["zstd", "lz4"])
+def test_a_blosc_chain_is_accepted(bundle, cname):
+    edit(bundle, "0/raw", blosc_chain(cname=cname))
+    assert validate_bundle(bundle) == []
+
+
+def test_a_blosc_chain_of_another_shuffle_is_accepted(bundle):
+    edit(bundle, "0/raw", blosc_chain(shuffle="shuffle", blocksize=1024))
+    assert validate_bundle(bundle) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "fragment"),
+    [
+        ({"typesize": 1}, "typesize 4, got 1"),
+        ({"typesize": 8}, "typesize 4, got 8"),
+        ({"typesize": "4"}, "typesize 4, got '4'"),
+        ({"typesize": None}, "typesize 4, got None"),
+        ({"cname": "blosclz"}, "cname zstd or lz4, got 'blosclz'"),
+        ({"cname": "zlib"}, "cname zstd or lz4, got 'zlib'"),
+    ],
+)
+def test_a_blosc_chain_with_the_wrong_typesize_or_cname_is_a_finding(
+    bundle, changes, fragment
+):
+    edit(bundle, "0/raw", blosc_chain(**changes))
+    assert_findings(validate_bundle(bundle), ("0/raw", "7.2", fragment))
+
+
 def test_a_uint8_bytes_codec_may_omit_endian(bundle):
     node = _read(bundle / "2" / "text" / "zarr.json")
     inner = node["codecs"][0]["configuration"]["codecs"][0]
@@ -697,7 +743,7 @@ def test_a_node_that_should_be_an_array_is_a_finding(bundle):
                 )
             ),
             "7.2",
-            "bytes, then optionally zstd",
+            "bytes, then optionally zstd or blosc",
         ),
         (
             "0/raw",
