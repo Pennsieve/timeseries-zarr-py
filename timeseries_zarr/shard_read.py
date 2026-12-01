@@ -3,7 +3,7 @@
 The functions here read the layout that shards.py describes: the encoded inner
 chunks, then the index, then the CRC-32C of the index. They take bytes that the
 caller fetched and never touch a store. Each chunk is the little-endian bytes
-of its rows, compressed with Zstd.
+of its rows, compressed with Zstd or Blosc.
 """
 
 import struct
@@ -11,11 +11,12 @@ import threading
 import weakref
 from collections import OrderedDict
 from collections.abc import Buffer
-from typing import Final
+from typing import Final, Literal
 
 import google_crc32c
 import numpy as np
 import numpy.typing as npt
+from numcodecs.blosc import Blosc
 from numcodecs.zstd import Zstd
 
 ShardIndex = npt.NDArray[np.uint64]
@@ -33,6 +34,13 @@ _ZSTD_SINGLE_SEGMENT: Final = 0x20
 _ZSTD_DICTIONARY_BYTES: Final = (0, 1, 2, 4)
 _ZSTD_CONTENT_SIZE_BYTES: Final = (1, 2, 4, 8)
 _ZSTD = Zstd()
+_BLOSC = Blosc()
+_BLOSC_HEADER_BYTES: Final = 16
+_BLOSC_NBYTES_OFFSET: Final = 4
+_BLOSC_CBYTES_OFFSET: Final = 12
+
+type ChunkCodecName = Literal["zstd", "blosc"]
+"""The compression of an inner chunk, after the bytes codec."""
 
 type _CacheKey = tuple[int, str, int]
 
@@ -126,6 +134,8 @@ def decode_chunks(
     chunk_rows: int,
     array_path: str,
     shard: int,
+    *,
+    codec: ChunkCodecName = "zstd",
 ) -> None:
     """Decode the chunks of a run of slots into out.
 
@@ -146,6 +156,7 @@ def decode_chunks(
         chunk_rows: The rows of one inner chunk.
         array_path: The path of the array, for error messages.
         shard: The shard number along axis 0, for error messages.
+        codec: The compression of every chunk.
 
     Raises:
         ValueError: If a chunk lies outside data, if a chunk does not decode,
@@ -183,9 +194,8 @@ def decode_chunks(
                 "expected every chunk inside the data (the shard may be cut "
                 "short)"
             )
-        _decode_chunk(
-            view[start : start + length], target, chunk_bytes, slot, where
-        )
+        decode = _decode_blosc if codec == "blosc" else _decode_chunk
+        decode(view[start : start + length], target, chunk_bytes, slot, where)
 
 
 class ShardIndexCache:
@@ -348,6 +358,46 @@ def _decode_chunk(
             f"chunk {slot} of {where} decodes to {size} bytes, expected "
             f"{chunk_bytes} bytes"
         )
+
+
+def _decode_blosc(
+    frame: memoryview,
+    target: npt.NDArray[np.generic],
+    chunk_bytes: int,
+    slot: int,
+    where: str,
+) -> None:
+    """Decode one Blosc frame into target, which holds chunk_bytes bytes."""
+    expected = (
+        f"chunk {slot} of {where} does not decode as Blosc, expected a "
+        f"complete frame that decodes to {chunk_bytes} bytes"
+    )
+    if len(frame) < _BLOSC_HEADER_BYTES:
+        raise ValueError(
+            f"{expected}: the frame holds {len(frame)} bytes, fewer than "
+            f"the {_BLOSC_HEADER_BYTES} of a header"
+        )
+    size = _header_field(frame, _BLOSC_NBYTES_OFFSET)
+    stored = _header_field(frame, _BLOSC_CBYTES_OFFSET)
+    if stored > len(frame):
+        raise ValueError(
+            f"{expected}: the header declares {stored} bytes and the frame "
+            f"holds {len(frame)}"
+        )
+    if size != chunk_bytes:
+        raise ValueError(
+            f"chunk {slot} of {where} decodes to {size} bytes, expected "
+            f"{chunk_bytes} bytes"
+        )
+    try:
+        _BLOSC.decode(frame, out=target.reshape(-1).view(np.uint8))
+    except (RuntimeError, ValueError) as error:
+        raise ValueError(f"{expected}: {error}") from error
+
+
+def _header_field(frame: memoryview, offset: int) -> int:
+    """Return the little-endian uint32 at offset in a Blosc header."""
+    return int.from_bytes(frame[offset : offset + 4], "little")
 
 
 def _frame_content_size(frame: memoryview) -> int | None:

@@ -6,6 +6,7 @@ import time
 import google_crc32c
 import numpy as np
 import pytest
+from numcodecs.blosc import Blosc
 from numcodecs.zstd import Zstd
 
 from timeseries_zarr.shard_read import (
@@ -251,6 +252,100 @@ def test_decode_matches_numcodecs_decode(dtype, trailing):
         ).reshape(rows.shape)
         got = out[slot * CHUNK_ROWS : (slot + 1) * CHUNK_ROWS]
         assert got.tobytes() == expected.tobytes() == rows.tobytes()
+
+
+def codec_frame(values, name):
+    """Return the frame of one chunk under a codec of the tests."""
+    if name == "zstd":
+        return bytes(Zstd(level=3, checksum=False).encode(values))
+    cname = name.removeprefix("blosc-")
+    size = values.dtype.itemsize
+    codec = Blosc(cname, 3, Blosc.BITSHUFFLE, 0, typesize=size)
+    return bytes(codec.encode(values))
+
+
+CODECS = ["zstd", "blosc-zstd", "blosc-lz4"]
+
+
+def decode_frames(frames, name, out, rows=CHUNK_ROWS):
+    """Decode a shard of the frames, which lie in slot order, into out."""
+    shard = write_shard(frames, slots=len(frames))
+    index = index_of(shard, len(frames))
+    decode_chunks(
+        shard,
+        0,
+        index,
+        0,
+        len(frames),
+        out,
+        0.0,
+        rows,
+        PATH,
+        SHARD,
+        codec="zstd" if name == "zstd" else "blosc",
+    )
+
+
+@pytest.mark.parametrize("name", CODECS)
+@pytest.mark.parametrize(
+    ("dtype", "trailing"),
+    [(np.float32, ()), (np.float32, (2,)), (np.int64, ()), (np.uint8, ())],
+)
+def test_decode_reads_the_frames_of_each_codec(name, dtype, trailing):
+    values = [
+        make_values(CHUNK_ROWS, dtype, trailing, seed=k) for k in range(3)
+    ]
+    out = np.zeros((3 * CHUNK_ROWS, *trailing), dtype=dtype)
+    decode_frames([codec_frame(rows, name) for rows in values], name, out)
+    assert out.tobytes() == np.concatenate(values).tobytes()
+
+
+@pytest.mark.parametrize("cname", ["zstd", "lz4"])
+def test_decode_reads_a_blosc_frame_of_another_shuffle_and_block_size(cname):
+    values = make_values(CHUNK_ROWS)
+    codec = Blosc(cname, 5, Blosc.SHUFFLE, 64, typesize=4)
+    out = np.zeros(CHUNK_ROWS, dtype=np.float32)
+    decode_frames([bytes(codec.encode(values))], "blosc-" + cname, out)
+    assert out.tobytes() == values.tobytes()
+
+
+@pytest.mark.parametrize("name", ["blosc-zstd", "blosc-lz4"])
+@pytest.mark.parametrize("delta", [-1, 1])
+def test_decode_rejects_a_blosc_chunk_of_the_wrong_size(name, delta):
+    frame = codec_frame(make_values(CHUNK_ROWS + delta), name)
+    out = np.zeros(CHUNK_ROWS, dtype=np.float32)
+    expected = 4 * CHUNK_ROWS
+    with pytest.raises(
+        ValueError,
+        match=rf"chunk 0 of shard {SHARD} of array {PATH}.*decodes to "
+        rf"{expected + 4 * delta} bytes, expected {expected} bytes",
+    ):
+        decode_frames([frame], name, out)
+    assert (out == 0).all()
+
+
+@pytest.mark.parametrize("name", ["blosc-zstd", "blosc-lz4"])
+@pytest.mark.parametrize("cut", [1, 5, 100])
+def test_decode_rejects_a_blosc_frame_cut_short(name, cut):
+    frame = codec_frame(make_values(CHUNK_ROWS), name)
+    out = np.zeros(CHUNK_ROWS, dtype=np.float32)
+    with pytest.raises(
+        ValueError, match=rf"chunk 0 of shard {SHARD} of array {PATH}.*Blosc"
+    ):
+        decode_frames([frame[:-cut]], name, out)
+
+
+@pytest.mark.parametrize("length", [0, 15])
+def test_decode_rejects_a_blosc_chunk_shorter_than_a_header(length):
+    out = np.zeros(CHUNK_ROWS, dtype=np.float32)
+    with pytest.raises(ValueError, match="fewer than the 16 of a header"):
+        decode_frames([b"b" * length], "blosc-zstd", out)
+
+
+def test_decode_rejects_bytes_that_are_not_a_blosc_frame():
+    out = np.zeros(CHUNK_ROWS, dtype=np.float32)
+    with pytest.raises(ValueError, match="Blosc"):
+        decode_frames([b"z" * 40], "blosc-zstd", out)
 
 
 def test_decode_fills_a_missing_float_chunk_with_nan():
