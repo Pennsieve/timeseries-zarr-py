@@ -616,23 +616,29 @@ A bundle MAY hold a plain JSON file `recording.json` at its root. It is UTF-8 JS
 
 A bundle is a Zarr v3 hierarchy [ZARR3]. Every `zarr.json` declares
 `"zarr_format": 3`. Every array declares the `regular` chunk grid and the
-`default` chunk key encoding with the separator `/`, so the chunk objects of an array `a` are `a/c/0`, `a/c/1`, ... for a
-rank-1 array and `a/c/0/0`, `a/c/1/0`, ... for a rank-2 array.
+`default` chunk key encoding with the separator `/`. The chunk at grid position
+`(i)`, `(i, k)`, or `(i, k, 0)` of an array `a` is the object `a/c/i`,
+`a/c/i/k`, or `a/c/i/k/0`, for a rank-1, rank-2, or rank-3 array. In a sharded
+array (section 7.4), the objects are the shards, and the grid position is the
+position of the shard in the shard grid.
 
 ### 7.2. Codecs
 
 Every array MUST declare one of the following codec chains, and a reader MUST
 implement all of them.
 
-- `bytes`, optionally followed by `zstd`. For a dtype wider than one byte, `bytes`
-  declares `"endian": "little"`. For `uint8`, the `endian` configuration MAY be
-  absent, and when present it is `"little"`.
-- `sharding_indexed` [ZARR-SHARDING] whose inner `codecs` are the chain above, whose
-  `index_codecs` are `bytes` with `"endian": "little"` followed by `crc32c`, and
-  whose `index_location` is `"end"`.
+- `bytes`, optionally followed by `zstd` or by `blosc` [ZARR-BLOSC]. For a dtype
+  wider than one byte, `bytes` declares `"endian": "little"`. For `uint8`, the
+  `endian` configuration MAY be absent, and when present it is `"little"`.
+  `blosc` declares `typesize` equal to the size of the dtype in bytes, and its
+  `cname` is `"zstd"` or `"lz4"`.
+- `sharding_indexed` [ZARR-SHARDING] whose inner `codecs` are the chain above,
+  whose `index_codecs` are `bytes` with `"endian": "little"` followed by
+  `crc32c`, and whose `index_location` is `"end"`.
 
-The `zstd` level and checksum setting are the producer's choice and not part of the
-format. No other codec is permitted in a conforming bundle.
+The `zstd` level and checksum setting are the producer's choice and not part of
+the format. So are the `shuffle` mode, the `clevel`, and the `blocksize` of
+`blosc`. No other codec is permitted in a conforming bundle.
 
 ### 7.3. Fill values and chunk presence
 
@@ -654,17 +660,45 @@ be present.
 
 ### 7.4. Chunk shapes
 
-Producers SHOULD use `sharding_indexed`. The inner chunk SHOULD span at most 8192
-elements along the first axis. A shard SHOULD group whole inner chunks up to about
-16 MiB. Trailing axes (the pair axis of `minmax`, the `L` axis of `count`, the `W`
-axis of `text`, the `M` axis of `channels`, the `P` axis of `waveforms` and
+Producers SHOULD use `sharding_indexed`. The inner chunk of `raw`, `mean`,
+`var`, and `count` of a continuous group has the shape `(R, g)`, and the inner
+chunk of `minmax` has the shape `(R, g, 2)`, with `R` rows along the time axis
+and `g` channels. The shard shape is a multiple of the inner chunk shape. The
+shard shape and the order of the chunks inside a shard are the producer's
+choice, and a reader MUST accept any of them. The format carries no attribute
+for either: the `chunk_shape` values and the shard index hold them. Trailing
+axes (the pair axis of `minmax`, the `L` axis of `count`, the `W` axis of
+`text`, the `M` axis of `channels`, the `P` axis of `waveforms` and
 `waveform_mean`, and the column axis of `runs`) SHOULD NOT be chunked.
+
+Two layouts are RECOMMENDED for a continuous group. In both, an event array
+uses inner chunks of at most 8192 rows and shards of whole inner chunks up to
+about 16 MiB.
+
+In the channel layout, every inner chunk has the shape `(8192, 1)`, or
+`(8192, 1, 2)` for `minmax`, and holds one channel. A shard has the shape
+`(S, 1)`, or `(S, 1, 2)` for `minmax`, where `S` is the largest multiple of 8192
+for which the shard holds at most about 16 MiB. The chunks of a shard lie in
+time order. A shard holds one channel, so a long window of one channel takes one
+range of each shard it spans.
+
+In the time layout, an inner chunk of `raw` holds 2 s of samples, so `R` is
+`round(2 * rate_hz)` and at least 1. An inner chunk of a level member holds 8192
+bins. `g` is `min(8, C)`. A shard has the shape `(S, W)` with
+`W = ceil(C / g) * g`, so it covers every channel of the group. The last chunk
+column extends past the array edge when `g` does not divide `C`. `S` is a
+multiple of `R`. The chunks of a shard lie in time slot order, and within a slot
+in chunk column order. `S` is the largest value for which the shard index stays
+within about 32 KiB and the shard holds at most about 16 MiB, capped at the rows
+of the array rounded up to a multiple of `R`. A short window of every channel
+takes one range of each shard it spans.
 
 ### 7.5. Dimension names
 
 Arrays SHOULD declare Zarr `dimension_names`: `"time"` for a sample or bin axis,
-`"event"` for a per-event axis, `"label"` for the `L` axis of `waveform_mean` and of
-a count level `count`, `"run"` for the `R` axis of `runs`, and `null` for every other
+`"channel"` for the column axis of an array of a continuous group, `"event"` for
+a per-event axis, `"label"` for the `L` axis of `waveform_mean` and of a count
+level `count`, `"run"` for the `R` axis of `runs`, and `null` for every other
 axis.
 
 ### 7.6. Stores
@@ -826,6 +860,8 @@ its version and the repository that publishes it, `timeseries-zarr-py`.
   <https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html>
 - [ZARR-SHARDING] "Sharding codec, version 1".
   <https://zarr-specs.readthedocs.io/en/latest/v3/codecs/sharding-indexed/index.html>
+- [ZARR-BLOSC] "Blosc codec, version 1".
+  <https://zarr-specs.readthedocs.io/en/latest/v3/codecs/blosc/index.html>
 - [ZARR-CONSOLIDATED] zarr-python, "Consolidated metadata".
   <https://zarr.readthedocs.io/en/stable/user-guide/consolidated_metadata.html>
 
