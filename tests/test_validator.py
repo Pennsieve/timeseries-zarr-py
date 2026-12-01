@@ -230,7 +230,7 @@ def test_an_unsharded_chain_is_accepted(bundle):
 
 
 def blosc_chain(**changes):
-    """Return a change that sets a bytes then blosc chain on the inner codecs."""
+    """Return a change that sets a bytes then blosc inner chain."""
     blosc = {
         "typesize": 4,
         "cname": "zstd",

@@ -898,6 +898,73 @@ def _write_mixed(
     return output
 
 
+def _array_chains(nodes):
+    """Return the inner codec chain of every array, by path."""
+    chains = {}
+    for path, node in nodes.items():
+        if node["node_type"] != "array":
+            continue
+        (sharding,) = node["codecs"]
+        chains[path] = sharding["configuration"]["codecs"]
+    return chains
+
+
+@pytest.mark.parametrize(
+    ("opts", "name", "settings"),
+    [
+        (_SPEC_OPTS, "blosc", {"cname": "zstd", "clevel": 3}),
+        (
+            dataclasses.replace(
+                _SPEC_OPTS, compressor="blosc-lz4", blosc_level=7
+            ),
+            "blosc",
+            {"cname": "lz4", "clevel": 7},
+        ),
+        (
+            dataclasses.replace(
+                _SPEC_OPTS, compressor="zstd", zstd_level=4, blosc_level=9
+            ),
+            "zstd",
+            {"level": 4},
+        ),
+    ],
+    ids=["default", "blosc_lz4", "zstd"],
+)
+def test_write_bundle_gives_every_array_the_chain_that_compressor_names(
+    tmp_path, continuous_source, event_source, opts, name, settings
+):
+    output = _write_mixed(tmp_path, continuous_source, event_source, opts=opts)
+    chains = _array_chains(_read_nodes(output))
+    assert len(chains) > 10
+    for path, chain in chains.items():
+        assert [codec["name"] for codec in chain] == ["bytes", name], path
+        configuration = chain[1]["configuration"]
+        for key, value in settings.items():
+            assert configuration[key] == value, path
+
+
+@pytest.mark.parametrize("compressor", ["blosc-lz4", "zstd"])
+def test_write_bundle_stores_the_same_samples_under_every_compressor(
+    tmp_path, continuous_source, event_source, compressor
+):
+    default = _write_mixed(
+        tmp_path, continuous_source, event_source, name="default"
+    )
+    other = _write_mixed(
+        tmp_path,
+        continuous_source,
+        event_source,
+        opts=dataclasses.replace(_SPEC_OPTS, compressor=compressor),
+        name="other",
+    )
+    assert validate_bundle(other, full=True) == []
+    chains = _array_chains(_read_nodes(default))
+    for path in chains:
+        first = open_group(default)[path][:]
+        second = open_group(other)[path][:]
+        assert first.tobytes() == second.tobytes(), path
+
+
 def test_write_bundle_conforms_to_the_specification_validation_list(
     tmp_path, continuous_source, event_source
 ):
@@ -1550,9 +1617,14 @@ def test_write_bundle_provenance_changes_no_other_stored_object(
         dataclasses.replace(_SPEC_OPTS, write_var=True),
         dataclasses.replace(_SPEC_OPTS, max_levels=0),
         dataclasses.replace(_SPEC_OPTS, voltage_policy="require_uv"),
-        dataclasses.replace(_SPEC_OPTS, zstd_level=1, max_levels=2),
+        dataclasses.replace(
+            _SPEC_OPTS, compressor="zstd", zstd_level=1, max_levels=2
+        ),
+        dataclasses.replace(
+            _SPEC_OPTS, compressor="blosc-lz4", blosc_level=9, max_levels=2
+        ),
     ],
-    ids=["write_var", "no_levels", "require_uv", "two_levels"],
+    ids=["write_var", "no_levels", "require_uv", "zstd", "blosc_lz4"],
 )
 def test_write_bundle_carries_provenance_under_every_write_option(
     tmp_path, continuous_source, event_source, opts

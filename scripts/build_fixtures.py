@@ -38,7 +38,6 @@ from timeseries_zarr.attrs import (
 from timeseries_zarr.bundle import write_bundle
 from timeseries_zarr.recording import write_recording_json
 from timeseries_zarr.runs import Run
-from timeseries_zarr.shards import ChunkCodec
 from timeseries_zarr.types import WriteOpts
 from timeseries_zarr.zarr_io import (
     ZarrGroup,
@@ -55,13 +54,11 @@ SPEC_VERSION = "1.0"
 EXTENSION_VERSION = "1.1"
 INNER_ROWS = 256
 SHARD_ROWS = 1024
-ZSTD_LEVEL = 3
 FACTOR = 4
 MAX_LEVELS = 15
 TIME_LIMIT_US = 2**53
 MICROSECONDS_PER_SECOND = 1e6
 WRITE_OPTS = WriteOpts(
-    zstd_level=ZSTD_LEVEL,
     min_bins=1,
     inner_len=INNER_ROWS,
     target_shard_bytes=4 * SHARD_ROWS,
@@ -526,7 +523,7 @@ def _write_array(
         (INNER_ROWS, *trailing),
         (SHARD_ROWS, *trailing),
         {} if attrs is None else attrs,
-        ChunkCodec("zstd", ZSTD_LEVEL),
+        WRITE_OPTS.chunk_codec,
         dimension_names=dimensions,
     )
     for start in range(0, data.shape[0], SHARD_ROWS):

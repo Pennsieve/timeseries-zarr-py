@@ -7,10 +7,12 @@ import numpy as np
 import pytest
 
 from timeseries_zarr.constants import (
+    DEFAULT_BLOSC_LEVEL,
     DEFAULT_DECIMATION_FACTOR,
     INNER_CHUNK_SAMPLES,
     TARGET_SHARD_BYTES,
 )
+from timeseries_zarr.shards import ChunkCodec
 from timeseries_zarr.types import (
     ChannelKind,
     ChunkShard,
@@ -136,6 +138,8 @@ def test_eventcolumn_literal_values():
 
 def test_writeopts_defaults():
     opts = WriteOpts()
+    assert opts.compressor == "blosc-zstd"
+    assert opts.blosc_level == DEFAULT_BLOSC_LEVEL == 3
     assert opts.zstd_level == 5
     assert opts.decimation_factor == DEFAULT_DECIMATION_FACTOR
     assert opts.continuous_decimation_factor is None
@@ -198,6 +202,60 @@ def test_writeopts_overrides():
     assert opts.inner_len == 4096
     assert opts.target_shard_bytes == 2048
     assert opts.write_var is True
+
+
+def test_writeopts_chunk_codec_defaults_to_blosc_with_zstd():
+    assert WriteOpts().chunk_codec == ChunkCodec("blosc", 3, "zstd")
+
+
+@pytest.mark.parametrize(
+    ("opts", "expected"),
+    [
+        (
+            WriteOpts(compressor="blosc-zstd", blosc_level=0),
+            ChunkCodec("blosc", 0, "zstd"),
+        ),
+        (
+            WriteOpts(compressor="blosc-lz4", blosc_level=9),
+            ChunkCodec("blosc", 9, "lz4"),
+        ),
+        (
+            WriteOpts(compressor="zstd", zstd_level=7),
+            ChunkCodec("zstd", 7),
+        ),
+    ],
+    ids=["blosc-zstd", "blosc-lz4", "zstd"],
+)
+def test_writeopts_chunk_codec_follows_the_compressor(opts, expected):
+    assert opts.chunk_codec == expected
+
+
+def test_writeopts_zstd_level_does_not_change_a_blosc_codec():
+    assert WriteOpts(zstd_level=9).chunk_codec == WriteOpts().chunk_codec
+
+
+def test_writeopts_blosc_level_does_not_change_a_zstd_codec():
+    opts = WriteOpts(compressor="zstd", blosc_level=9)
+    assert opts.chunk_codec == ChunkCodec("zstd", 5)
+
+
+@pytest.mark.parametrize("level", [0, 3, 9])
+def test_writeopts_accepts_a_blosc_level_from_0_through_9(level):
+    assert WriteOpts(blosc_level=level).blosc_level == level
+
+
+@pytest.mark.parametrize("level", [-1, 10, True, 3.0, "3", None])
+def test_writeopts_rejects_a_blosc_level_outside_0_through_9(level):
+    with pytest.raises(ValueError, match="blosc_level must be 0 through 9"):
+        WriteOpts(blosc_level=level)
+
+
+@pytest.mark.parametrize("compressor", ["blosc", "gzip", "", None])
+def test_writeopts_rejects_an_unknown_compressor(compressor):
+    with pytest.raises(
+        ValueError, match="compressor must be blosc-zstd, blosc-lz4, or zstd"
+    ):
+        WriteOpts(compressor=compressor)
 
 
 def test_writeopts_frozen_rejects_mutation():

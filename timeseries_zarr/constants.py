@@ -158,6 +158,12 @@ INNER_CHUNK_SAMPLES: Final = 2**13
 TARGET_SHARD_BYTES: Final = 16 * 2**20
 """Target outer shard size in bytes (~16 MiB) for sharded pyramid arrays."""
 
+DEFAULT_BLOSC_LEVEL: Final = 3
+"""Blosc compression level of a bundle written with default options."""
+
+MAX_BLOSC_LEVEL: Final = 9
+"""Highest blosc compression level."""
+
 ENCODE_GROUP_BYTES: Final = 2**20
 """Smallest run of chunk bytes (1 MiB) that one thread-pool task encodes."""
 

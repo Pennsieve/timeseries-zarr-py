@@ -6,7 +6,9 @@
 
 | Field | Description | Default |
 |---|---|---|
-| `zstd_level` | Zstd compression level | 5 |
+| `compressor` | compression of every chunk: `"blosc-zstd"`, `"blosc-lz4"`, or `"zstd"` | `"blosc-zstd"` |
+| `blosc_level` | blosc compression level, 0 through 9 | 3 |
+| `zstd_level` | Zstd compression level, used when `compressor` is `"zstd"` | 5 |
 | `decimation_factor` | base ratio between the bin widths of consecutive levels, an integer of at least 2 | 4 |
 | `continuous_decimation_factor` | an integer, or a sequence of integers that is a ladder, for continuous channels; `None` uses `decimation_factor` | `None` |
 | `event_decimation_factor` | an integer of at least 2 for the count levels of event channels; `None` uses `decimation_factor` | `None` |

@@ -4,11 +4,13 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Final, Literal
 
 from timeseries_zarr.constants import (
+    DEFAULT_BLOSC_LEVEL,
     DEFAULT_DECIMATION_FACTOR,
     INNER_CHUNK_SAMPLES,
+    MAX_BLOSC_LEVEL,
     TARGET_SHARD_BYTES,
     integer_like,
     max_levels_for,
@@ -30,6 +32,15 @@ def _available_cpus() -> int:
 
 
 type ChannelKind = Literal["continuous", "event"]
+
+type Compressor = Literal["blosc-zstd", "blosc-lz4", "zstd"]
+"""The compression of every chunk of a bundle.
+
+"blosc-zstd" and "blosc-lz4" are blosc with the named compressor and
+bitshuffle. "zstd" is plain Zstandard.
+"""
+
+_COMPRESSORS: Final = ("blosc-zstd", "blosc-lz4", "zstd")
 
 type VoltagePolicy = Literal["convert", "require_uv"]
 """How the writer treats the unit of a continuous channel.
@@ -171,7 +182,14 @@ class WriteOpts:
     """Tunable settings shared by the channel writers.
 
     Attributes:
-        zstd_level: The Zstandard compression level.
+        compressor: The compression of every chunk of every array, text
+            included. "blosc-zstd" is blosc with cname zstd and bitshuffle,
+            "blosc-lz4" is blosc with cname lz4 and bitshuffle, and "zstd"
+            is plain Zstandard.
+        blosc_level: The blosc compression level, 0 through 9. It applies to
+            the two blosc compressors.
+        zstd_level: The Zstandard compression level. It applies to the zstd
+            compressor.
         decimation_factor: The base ratio of the bin widths of consecutive
             levels, an int of at least MIN_DECIMATION_FACTOR. It sets the
             ratio of every level of a continuous channel and of an event
@@ -214,6 +232,8 @@ class WriteOpts:
         ValueError: If a setting lies outside its range, as stated above.
     """
 
+    compressor: Compressor = "blosc-zstd"
+    blosc_level: int = DEFAULT_BLOSC_LEVEL
     zstd_level: int = 5
     decimation_factor: int = DEFAULT_DECIMATION_FACTOR
     continuous_decimation_factor: int | Sequence[int] | None = None
@@ -234,7 +254,11 @@ class WriteOpts:
     @property
     def chunk_codec(self) -> ChunkCodec:
         """The compression of every inner chunk."""
-        return ChunkCodec("zstd", self.zstd_level)
+        if self.compressor == "zstd":
+            return ChunkCodec("zstd", self.zstd_level)
+        if self.compressor == "blosc-zstd":
+            return ChunkCodec("blosc", self.blosc_level, "zstd")
+        return ChunkCodec("blosc", self.blosc_level, "lz4")
 
     @property
     def continuous_factors(self) -> tuple[int, ...]:
@@ -294,6 +318,20 @@ class WriteOpts:
             ladder = normalize_factors(override, "continuous_decimation_factor")
             stored = ladder[0] if integer_like(override) is not None else ladder
             object.__setattr__(self, "continuous_decimation_factor", stored)
+        if self.compressor not in _COMPRESSORS:
+            raise ValueError(
+                "compressor must be blosc-zstd, blosc-lz4, or zstd, got "
+                f"{self.compressor!r}"
+            )
+        if (
+            not isinstance(self.blosc_level, int)
+            or isinstance(self.blosc_level, bool)
+            or not 0 <= self.blosc_level <= MAX_BLOSC_LEVEL
+        ):
+            raise ValueError(
+                f"blosc_level must be 0 through {MAX_BLOSC_LEVEL}, got "
+                f"{self.blosc_level!r}"
+            )
         if self.max_workers is not None and self.max_workers < 1:
             raise ValueError(
                 f"max_workers must be 1 or more, got {self.max_workers}"
