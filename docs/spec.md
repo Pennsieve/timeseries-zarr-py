@@ -7,8 +7,9 @@ Version 1.0 (draft)
 This document specifies TS-Zarr, a layout for storing one time-series recording, such
 as EEG, intracranial EEG, or sorted spikes, as a Zarr v3 hierarchy with per-bin
 statistics at several bin widths. It defines how samples, per-bin statistics,
-events, and annotations are laid out, the metadata that describes them, and the
-checks that establish whether a hierarchy conforms. Discussion of the specification
+events, and annotations are laid out, how continuous channels that share a
+sample grid are grouped, the metadata that describes them, and the checks that
+establish whether a hierarchy conforms. Discussion of the specification
 takes place in the issue tracker of the repository that publishes it.
 
 ## Status of this document
@@ -38,13 +39,16 @@ Appendix B. [Version history](#appendix-b-version-history)
 
 This section is informative.
 
-A TS-Zarr bundle holds one recording. A recording has continuous channels and event
-channels. A continuous channel is a regularly sampled signal together with a ladder of
-levels, each level holding the minimum, maximum, and count of the finite samples in
-consecutive bins of a fixed width, and optionally their mean and variance. Each level is coarser than the one
-before it. An event channel is a time-sorted series of events with optional per-event
-columns: a duration, a label, a value, a text, a set of channels, a waveform. An event channel
-may hold levels of per-bin event counts.
+A TS-Zarr bundle holds one recording. A recording has continuous channels and
+event channels. A continuous channel is a regularly sampled signal together with
+a ladder of levels, each level holding the minimum, maximum, and count of the
+finite samples in consecutive bins of a fixed width, and optionally their mean
+and variance. Each level is coarser than the one before it. Continuous channels
+that share a sample grid are stored together in a continuous group. A group
+holds one array of samples and one array per statistic, each with one column per
+channel. An event channel is a time-sorted series of events with optional
+per-event columns: a duration, a label, a value, a text, a set of channels, a
+waveform. An event channel may hold levels of per-bin event counts.
 
 Samples, and every statistic except `count`, are stored as `float32`. A bundle is a derivative of a
 recording made for rendering at any time scale. It is not an archive of the
@@ -72,16 +76,26 @@ only. Comments are not part of JSON and MUST NOT appear in a bundle.
 **bundle**: One Zarr v3 group, its descendants, and one optional plain JSON file,
 `recording.json`. A bundle holds one recording.
 
-**channel**: A child group of the root group whose name is an integer name. A channel
-is continuous or event.
+**channel**: One signal of a recording. A channel is continuous or event.
 
-**channel index**: The integer that names a channel group. A bundle with `C` channels
-names them `0` through `C - 1`.
+**channel group**: A child group of the root group whose name is an integer
+name. A channel group is a continuous group or the group of one event channel.
+
+**channel index**: The integer that identifies a channel. A bundle with `n`
+channels numbers them `0` through `n - 1`. The name of a channel group is the
+channel index of its first channel (section 3.2).
 
 **integer name**: A name that matches the pattern `0|[1-9][0-9]*`: a decimal integer
 without leading zeros.
 
-**continuous channel**: A channel holding a regularly sampled signal and a ladder of levels (section 4).
+**continuous group**: A channel group with `kind` `"continuous"`. It holds
+`C >= 1` continuous channels as the columns of its arrays (section 4).
+
+**column**: The position of a continuous channel in its continuous group,
+counted from 0. Channel `k` of the group named `f` is column `k - f`.
+
+**continuous channel**: A channel holding a regularly sampled signal and a
+ladder of levels, one column of a continuous group (section 4).
 
 **event channel**: A channel holding a time-sorted series of events and their columns (section 5).
 
@@ -92,18 +106,19 @@ an array or in an attribute is an integer (section 2.3). A grid time and the tim
 a sample within a run need not be integers.
 
 **sample period**: `1e6 / rate_hz` microseconds, the spacing of consecutive samples of a continuous
-channel.
+group.
 
 **grid**: The sequence of times `offset_us + i * 1e6 / rate_hz` for `i = 0, 1, ...`, the
-nominal time of each sample of a continuous channel.
+nominal time of each sample of a continuous group.
 
-**run**: A sequence of consecutive samples of a continuous channel recorded one sample
-period apart.
+**run**: A sequence of consecutive sample indices of a continuous group whose
+samples are recorded one sample period apart.
 
 **finite sample**: A sample that is neither NaN nor an infinity.
 
-**level**: A child group of a channel holding arrays with one row per bin. Levels are named
-by ordinals `1`, `2`, ..., and level `k + 1` has wider bins than level `k`.
+**level**: A child group of a continuous group or of an event channel holding
+arrays with one row per bin. Levels are named by ordinals `1`, `2`, ..., and
+level `k + 1` has wider bins than level `k`.
 
 **bin**: A span of consecutive samples (continuous channel) or of time (event channel)
 that one row of a level's arrays describes.
@@ -174,11 +189,11 @@ stored on a web server and accessed over HTTP, or in object storage.
 |                            # and Zarr consolidated metadata for every descendant.
 |-- recording.json           # Optional. Plain JSON, not a Zarr node: identity and
 |                            # datetimes (section 6.6).
-|-- 0                        # Channel 0. A continuous channel (section 4).
-|   `-- ...
-|-- 1                        # Channel 1.
-|   `-- ...
-`-- 7                        # Channel 7. An event channel (section 5).
+|-- 0                        # Continuous group of 3 channels, indices 0 to 2
+|   `-- ...                  # (section 4).
+|-- 3                        # Continuous group of 2 channels, indices 3 and 4,
+|   `-- ...                  # at another sample grid.
+`-- 5                        # Event channel, index 5 (section 5).
     `-- ...
 ```
 
@@ -189,12 +204,21 @@ datetimes. It is not a Zarr node and does not appear in the consolidated metadat
 
 ### 3.2. Channel groups
 
-A bundle with `C` channels holds exactly `C` channel groups as children of the root,
-with the integer names `0` through `C - 1`. The channel
-index carries no meaning beyond naming the group and its bit in the `channels` column
-of an event channel (section 5.4). The order of channels is the producer's choice.
-No other child node of the root has an integer name. A bundle MAY hold zero
-channels.
+The children of the root with integer names are the channel groups. A continuous
+group holds `C >= 1` channels with consecutive channel indices, and its name is
+the channel index `f` of its first channel. Its channels have the indices `f`
+through `f + C - 1`. An event channel group holds one channel and is named by
+its index.
+
+The first channel group is named `0`, and the group after a continuous group
+named `f` of `C` channels is named `f + C`. The names of the channel groups, in
+ascending order, are therefore the channel indices of their first channels, and
+the channel groups cover the indices `0` through `n - 1` with no gap and no
+overlap, where `n` is the number of channels in the bundle. The channel index
+carries no meaning beyond naming a channel and its bit in the `channels` column
+of an event channel (section 5.4). The order of channels is the producer's
+choice. No other child node of the root has an integer name. A bundle MAY hold
+zero channels.
 
 Each channel group carries a `kind` attribute, `"continuous"` or `"event"`, and the
 attributes section 6.3 requires for that kind.
@@ -210,24 +234,25 @@ every child whose name matches `[1-9][0-9]*` is a level group, and sections 4.3 
 
 ## 4. Continuous channels
 
-A continuous channel holds a regularly sampled signal of `N` samples and `K >= 0`
-levels.
+A continuous group holds `C >= 1` regularly sampled continuous channels, `N`
+samples of each, and `K >= 0` levels. The channels are the columns of its
+arrays. They share one sample grid (section 4.2).
 
 ```
-0                            # Channel group. Attributes: kind = "continuous", name,
-|-- zarr.json                # id, rate_hz, offset_us, unit, provenance.
-|-- raw                      # Array, shape (N,), float32. The samples.
+0                            # Continuous group. Attributes: kind, rate_hz,
+|-- zarr.json                # offset_us, channels.
+|-- raw                      # Array, shape (N, C), float32. The samples.
 |   |-- zarr.json
-|   `-- c                    # Chunk objects: c/0, c/1, ... (section 7.1).
+|   `-- c                    # Chunk objects (section 7.1).
 |-- runs                     # Array, shape (R, 3), int64. Optional. The runs.
 |-- 1                        # Level 1 group. Attribute: period_us.
 |   |-- zarr.json
-|   |-- minmax               # Array, shape (bins, 2), float32.
+|   |-- minmax               # Array, shape (bins, C, 2), float32.
 |   |   |-- zarr.json
-|   |   `-- c                # c/0/0, c/1/0, ... The pair axis is not chunked.
-|   |-- count                # Array, shape (bins,), uint32.
-|   |-- mean                 # Array, shape (bins,), float32. Optional.
-|   `-- var                  # Array, shape (bins,), float32. Optional.
+|   |   `-- c                # The pair axis is not chunked.
+|   |-- count                # Array, shape (bins, C), uint32.
+|   |-- mean                 # Array, shape (bins, C), float32. Optional.
+|   `-- var                  # Array, shape (bins, C), float32. Optional.
 |-- 2                        # Level 2 group. Attribute: period_us.
 `-- K                        # Level K group. Attribute: period_us.
 ```
@@ -236,26 +261,33 @@ levels.
 
 | array | requirement | shape | dtype | description |
 |---|---|---|---|---|
-| `raw` | MUST | `(N,)` | float32 | The samples, in the channel's `unit`. Sample `i` is at the time section 4.2 defines. A non-finite sample holds no value and enters no statistic (section 4.4). |
-| `runs` | MAY | `(R, 3)` | int64 | Row `r` describes run `r`: column 0 the index of its first sample, column 1 its number of samples, column 2 the time of its first sample. |
-| `<k>/minmax` | MUST per level | `(bins, 2)` | float32 | Column 0 the minimum and column 1 the maximum of the finite samples in bin `i`. |
-| `<k>/count` | MUST per level | `(bins,)` | uint32 | The number of finite samples in bin `i`. |
-| `<k>/mean` | MAY | `(bins,)` | float32 | The arithmetic mean of the finite samples in bin `i`. |
-| `<k>/var` | MAY | `(bins,)` | float32 | The population variance of the finite samples in bin `i`. |
+| `raw` | MUST | `(N, C)` | float32 | `raw[i, j]` is sample `i` of column `j`, in the `unit` of its channel object. It is at the time section 4.2 defines. A non-finite sample holds no value and enters no statistic (section 4.4). |
+| `runs` | MAY | `(R, 3)` | int64 | One table for the group. Row `r` describes run `r`: column 0 the index of its first sample, column 1 its number of samples, column 2 the time of its first sample. |
+| `<k>/minmax` | MUST per level | `(bins, C, 2)` | float32 | `minmax[i, j, 0]` the minimum and `minmax[i, j, 1]` the maximum of the finite samples of column `j` in bin `i`. |
+| `<k>/count` | MUST per level | `(bins, C)` | uint32 | The number of finite samples of column `j` in bin `i`. |
+| `<k>/mean` | MAY | `(bins, C)` | float32 | The arithmetic mean of the finite samples of column `j` in bin `i`. |
+| `<k>/var` | MAY | `(bins, C)` | float32 | The population variance of the finite samples of column `j` in bin `i`. |
+
+Column `j` of a group named `f` holds channel `f + j`. The object `j` of the
+`channels` attribute describes it (section 6.3).
 
 ### 4.2. Sample times
 
-A channel has one sample rate, `rate_hz`. A recording whose sample rate changes MUST
-be stored as one channel per rate.
+A continuous group has one sample rate, `rate_hz`. Its channels share `rate_hz`,
+`offset_us`, `N`, and `runs`, so they share one sample grid. Channels at
+different rates MUST lie in different groups. Two channels at one rate that
+differ in `offset_us`, in `N`, or in `runs` MUST also lie in different groups. A
+recording whose sample rate changes MUST be stored as one group per rate.
 
 The grid time of sample `i` is `offset_us + i * 1e6 / rate_hz`, where `offset_us` is
-the channel attribute of that name (section 6.3).
+the group attribute of that name (section 6.3).
 
-A channel without `runs` is one run of `N` samples. Every sample is at its grid time.
+A group without `runs` is one run of `N` samples. Every sample is at its grid
+time.
 
-A channel with `runs` holds one row per run, in time order. Let `first_r`, `n_r`, and
-`time_r` be columns 0, 1, and 2 of row `r`. The table MUST satisfy all of the
-following.
+A group with `runs` holds one row per run, in time order. Let `first_r`, `n_r`,
+and `time_r` be columns 0, 1, and 2 of row `r`. The table MUST satisfy all of
+the following.
 
 - `R >= 1`. Row 0 is `[0, n_0, offset_us]`.
 - Every `n_r >= 1`.
@@ -268,7 +300,8 @@ following.
   `|time_r - (offset_us + first_r * 1e6 / rate_hz)| < 1e6 / rate_hz`.
 
 Sample `i` of run `r`, where `first_r <= i < first_r + n_r`, is at time
-`time_r + (i - first_r) * 1e6 / rate_hz`. Every sample outside a run MUST be NaN.
+`time_r + (i - first_r) * 1e6 / rate_hz`. Every sample outside a run MUST be NaN
+in every column.
 
 Within a run, samples are periodic at `rate_hz`. No object holds the time of an
 individual sample. A pause of any length between runs is representable to the
@@ -278,8 +311,8 @@ NaN sample on the grid.
 
 ### 4.3. Levels
 
-Level `k`, for `k = 1, 2, ..., K`, is a child group of the channel named `k`. Levels
-MUST be numbered `1` through `K` with no gaps. `K` MAY be 0.
+Level `k`, for `k = 1, 2, ..., K`, is a child group of the continuous group
+named `k`. Levels MUST be numbered `1` through `K` with no gaps. `K` MAY be 0.
 
 Each level group carries the attribute `period_us` (section 6.4). The bin width of
 level `k` in samples, `s_k`, is the nearest integer to `period_us * rate_hz / 1e6`.
@@ -289,10 +322,11 @@ The following MUST hold.
 - `period_us` is within `1e-12` relative of `s_k * 1e6 / rate_hz`.
 - `s_(k+1)` is an integer multiple of `s_k` and `s_(k+1) >= 2 * s_k`.
 
-Bin `i` of level `k` covers the samples with indices in `[s_k * i, min(s_k * (i + 1), N))`.
-Level `k` has `bins = ceil(N / s_k)` bins, and the last bin MAY cover fewer than `s_k`
-samples. Bin `i` starts at the grid time of sample `s_k * i`. The bins of level `k + 1`
-nest exactly over the bins of level `k`.
+Every column of the group has the same bins. Bin `i` of level `k` covers the
+samples with indices in `[s_k * i, min(s_k * (i + 1), N))`. Level `k` has
+`bins = ceil(N / s_k)` bins, and the last bin MAY cover fewer than `s_k`
+samples. Bin `i` starts at the grid time of sample `s_k * i`. The bins of level
+`k + 1` nest exactly over the bins of level `k`.
 
 A factor of 4 between consecutive levels, with `s_1 = 4`, is RECOMMENDED. It gives
 `s_k = 4^k`. The factor MAY differ from level to level. A reader derives the factor from the `period_us`
@@ -300,33 +334,35 @@ values, never from the level names.
 
 ### 4.4. Statistics
 
-Each statistic of bin `i` is defined over the finite samples of bin `i`.
+Each statistic of bin `i` and column `j` is defined over the finite samples of
+column `j` in bin `i`.
 
-- `count` is the number of finite samples.
-- `minmax` column 0 is their minimum and column 1 their maximum.
-- `mean` is their arithmetic mean.
-- `var` is their population variance: the mean of the squared deviations from their
-  arithmetic mean.
+- `count[i, j]` is the number of finite samples.
+- `minmax[i, j, 0]` is their minimum and `minmax[i, j, 1]` their maximum.
+- `mean[i, j]` is their arithmetic mean.
+- `var[i, j]` is their population variance: the mean of the squared deviations
+  from their arithmetic mean.
 
-A bin with `count` 0 holds NaN in `minmax`, `mean`, and `var`.
+A bin with `count` 0 holds NaN in `minmax`, `mean`, and `var` for that column.
 
-A producer MAY compute level `k + 1` from level `k` instead of from `raw`. Over the
-bins of level `k` that a bin of level `k + 1` covers and that have `count > 0`: the
-minimum is the minimum of their minimums, the maximum is the maximum of their
-maximums, `count` is the sum of their counts, `mean` is their count-weighted mean of
-means, and `var` is the count-weighted mean of `var_child + (mean_child - mean)^2`,
-where `mean` is the value computed for the parent bin. These are identities over the
-real numbers. A producer that folds SHOULD fold from the binary64 statistics of level
-`k` before they are rounded to `float32`. A fold from the stored `float32` members
-can exceed the tolerance of section 8.4. Producers SHOULD accumulate in binary64 and
-store the `float32` nearest to each value, rounding to nearest with ties to even. A
-value that rounds to an infinity under that rule is stored as that infinity. Section
-8.4 gives the tolerance a validator applies.
+A producer MAY compute level `k + 1` from level `k` instead of from `raw`. For
+each column, over the bins of level `k` that a bin of level `k + 1` covers and
+that have `count > 0`: the minimum is the minimum of their minimums, the maximum
+is the maximum of their maximums, `count` is the sum of their counts, `mean` is
+their count-weighted mean of means, and `var` is the count-weighted mean of
+`var_child + (mean_child - mean)^2`, where `mean` is the value computed for the
+parent bin. These are identities over the real numbers. A producer that folds
+SHOULD fold from the binary64 statistics of level `k` before they are rounded to
+`float32`. A fold from the stored `float32` members can exceed the tolerance of
+section 8.4. Producers SHOULD accumulate in binary64 and store the `float32`
+nearest to each value, rounding to nearest with ties to even. A value that
+rounds to an infinity under that rule is stored as that infinity. Section 8.4
+gives the tolerance a validator applies.
 
-### 4.5. Empty channel
+### 4.5. Empty group
 
-A channel with `N = 0` MUST hold `raw` with shape `(0,)` and MUST NOT hold `runs` or
-levels.
+A group with `N = 0` MUST hold `raw` with shape `(0, C)` and MUST NOT hold
+`runs` or levels.
 
 ## 5. Event channels
 
@@ -396,12 +432,13 @@ in use.
 
 ### 5.4. Channels
 
-Row `i` of `channels` names the channels event `i` applies to. Bit `k mod 8` of byte
-`floor(k / 8)`, least significant bit first, is set when the event applies to the
-channel with index `k`. `M` MUST equal `ceil(C / 8)`, where `C` is the number of
-channels in the bundle, and every bit at a position `>= C` MUST be 0. A row with no
-set bit names no channel. An event channel without a `channels` column does not name
-channels for its events.
+Row `i` of `channels` names the channels event `i` applies to. Bit `k mod 8` of
+byte `floor(k / 8)`, least significant bit first, is set when the event applies
+to the channel with index `k`. `M` MUST equal `ceil(C / 8)`, where `C` is the
+total number of channels in the bundle, counting every column of every
+continuous group, and every bit at a position `>= C` MUST be 0. A row with no
+set bit names no channel. An event channel without a `channels` column does not
+name channels for its events.
 
 ### 5.5. Text
 
@@ -489,30 +526,50 @@ without `consolidated_metadata` is not a bundle.
 
 ### 6.3. Channel metadata
 
-Each channel group's `tsz` object describes the channel.
+The `tsz` object of a channel group carries `kind`, which is `"continuous"` or
+`"event"`, and the keys of the table for that kind.
+
+A continuous group:
 
 | key | requirement | type | description |
 |---|---|---|---|
-| `kind` | MUST | string | `"continuous"` or `"event"`. |
+| `kind` | MUST | string | `"continuous"`. |
+| `rate_hz` | MUST | number | Sample rate of every channel of the group, finite and greater than 0. |
+| `offset_us` | MAY | integer | Time of sample 0. Default 0. When `runs` exists, column 2 of its row 0 holds this value. |
+| `channels` | MUST | array of object | One channel object per column, in column order. At least one. The length is `C`, the number of columns of `raw`. |
+
+A channel object, the element `j` of `channels`:
+
+| key | requirement | type | description |
+|---|---|---|---|
 | `name` | MUST | string | Display label, for example an electrode label. |
+| `unit` | MUST | string | Unit of column `j` of `raw`. |
 | `id` | MAY | string | Producer identifier, stable across exports. |
-| `unit` | MUST for `continuous`, MAY for `event` | string | Unit of `raw`, or of `values`, `waveforms`, and `waveform_mean`. |
-| `rate_hz` | MUST for `continuous` | number | Sample rate, finite and greater than 0. |
-| `offset_us` | MAY for `continuous` | integer | Time of sample 0. Default 0. When `runs` exists, column 2 of its row 0 holds this value. |
-| `label_names` | MAY for `event` | array of string | Name of each label category, indexed by label value. At least one string. |
+| `provenance` | MAY | object | What produced the channel, such as filter settings. Content is producer-defined. |
+
+An event channel:
+
+| key | requirement | type | description |
+|---|---|---|---|
+| `kind` | MUST | string | `"event"`. |
+| `name` | MUST | string | Display label. |
+| `id` | MAY | string | Producer identifier, stable across exports. |
+| `unit` | MAY | string | Unit of `values`, `waveforms`, and `waveform_mean`. |
+| `label_names` | MAY | array of string | Name of each label category, indexed by label value. At least one string. |
 | `max_duration_us` | MUST when `durations` exists, MUST NOT otherwise | integer | Upper bound on every value in `durations`, `>= 0`. |
 | `provenance` | MAY | object | What produced the channel, such as detector name and version. Content is producer-defined. |
 
-A producer whose source declares the unit of a channel as exactly `V`, `mV`, `uV`,
-or `nV` MUST store `raw`, `values`, `waveforms`, and `waveform_mean` scaled by `1e6`,
-`1e3`, `1`, or `1e-3` respectively, and MUST declare the unit `"uV"`. A producer MAY
-treat another spelling of one of these units the same way. Every other channel
-declares the unit string of its source unchanged. A continuous channel whose source
-has no unit declares the empty string; an event channel whose source has no unit
-omits `unit`.
+A producer whose source declares the unit of a continuous channel as exactly
+`V`, `mV`, `uV`, or `nV` MUST store its column of `raw` scaled by `1e6`, `1e3`,
+`1`, or `1e-3` respectively, and MUST declare the unit `"uV"` in its channel
+object. The same rule applies to `values`, `waveforms`, and `waveform_mean` of
+an event channel. A producer MAY treat another spelling of one of these units
+the same way. Every other channel declares the unit string of its source
+unchanged. A continuous channel whose source has no unit declares the empty
+string; an event channel whose source has no unit omits `unit`.
 
-No attribute of a channel identifies a person or holds a date or a datetime
-(section 10).
+No attribute of a channel group or channel object identifies a person or holds a
+date or a datetime (section 10).
 
 ### 6.4. Level metadata
 
