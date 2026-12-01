@@ -170,15 +170,24 @@ channels that share a grid into one array. `sources.py` wraps the channels of an
 bundle as writer sources for `write_bundle`, which then rewrites the bundle or a subset
 of it.
 
-`read_rows` in `zarr_io.py` reads every raw, level, and event column array. An array
-that holds the chain `shards.py` writes, which `read_layout` checks, reads through
-`shard_read.py`. The module parses the shard index, finds the byte range of the chunks
-a read needs, and decodes them in the calling thread with `numcodecs`. It never imports
-zarr. `zarr_io.py` fetches the range through the zarr store and keeps the shard indexes
-of an open bundle in a cache of `SHARD_INDEX_CACHE_BYTES`. `close_store` drops them. An
-array with any other chain, the `runs` array, and `read_int` read through zarr.
-`fetch_rows` fetches the shards of many reads in one store call. `stack_channels` plans
-every channel, fetches once, then decodes the channels on its thread pool.
+`read_rows` in `zarr_io.py` reads every raw, level, and event column array. An
+array that holds the chain `shards.py` writes, which `read_layout` checks, reads
+through `shard_read.py` and `read_plan.py`. `read_plan.py` turns a shard index
+and a block of chunks into byte ranges. It joins chunks that touch, splits a
+range above `RANGE_MAX_BYTES`, and lists the chunks the shard lacks.
+`shard_read.py` parses the shard index and decodes each chunk in the calling
+thread with `numcodecs`. Neither module imports zarr. `zarr_io.py` fetches the
+ranges through the zarr store and keeps the shard indexes of an open bundle in a
+cache of `SHARD_INDEX_CACHE_BYTES`. `close_store` drops them. An array with any
+other chain, the `runs` array, and `read_int` read through zarr.
+
+An array with a channel axis may have chunks and shards that split axis 1. A
+shard index lists its chunks in slot-major order whatever order the chunks lie
+in the shard object. `read_columns` reads a range of channels, and
+`ChannelArray` reads one channel through `read_rows`. `fetch_rows` fetches the
+shards of many reads in one store call. It takes every cold index in one gather
+and every data range in a second. `stack_channels` plans every channel, fetches
+once, then decodes the channels on its thread pool.
 
 ## Validation
 

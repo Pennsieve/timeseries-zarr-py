@@ -32,6 +32,7 @@ from timeseries_zarr.extras import missing_extra_message
 from timeseries_zarr.read_plan import ShardPlan, plan_shard
 from timeseries_zarr.shard_read import (
     ShardCoordinates,
+    ShardIndex,
     ShardIndexCache,
     decode_chunk,
     parse_index,
@@ -47,6 +48,10 @@ from timeseries_zarr.shards import (
 # Handle types the other modules use to name what they pass and get.
 type ZarrGroup = Group
 type ZarrArray = Array[Any]
+type RowsRequest = (
+    tuple[ZarrArray | ChannelArray, int, int]
+    | tuple[ZarrArray, int, int, int, int]
+)
 type BundleLocation = str | Path | Store | StorePath
 type NodeMetadata = GroupMetadata | ArrayV3Metadata
 
@@ -996,42 +1001,75 @@ def read_columns(
 
 
 def fetch_rows(
-    requests: Sequence[tuple[Array[Any], int, int]],
+    requests: Sequence[RowsRequest],
 ) -> list[RowsFetch | None]:
-    """Fetch the shard bytes of several read_rows requests in one store call.
+    """Fetch the shard bytes of several reads in one store call.
 
-    Each request is an array with the start and stop of read_rows. The fetches
-    of every request run together in one call to the store.
+    A request is a ChannelArray or an array with the start and stop of
+    read_rows, or an array with the start, stop, first channel, and stop
+    channel of read_columns. The call first fetches every shard index that is
+    not cached, all at once. It then fetches the data ranges of every request
+    all at once.
 
     Args:
-        requests: The array, start, and stop of each read.
+        requests: The array, start, and stop of each read, with a channel
+            range for a read of channels.
 
     Returns:
         One entry per request. An array with no layout from read_layout gets
-        None, and read_rows then reads it through zarr. Pass every other
-        entry to read_rows with the same array, start, and stop.
+        None, and the read then goes through zarr. Pass every other entry to
+        read_rows or read_columns with the same arguments.
 
     Raises:
-        ValueError: If a start is negative or a stop is less than its start,
-            or if a shard is corrupt. The message names the array and the
-            shard.
+        ValueError: If a start is negative, if a stop is less than its start,
+            if a channel range is negative or reversed, or if a shard is
+            corrupt. The message names the array and the shard.
     """
     planned: list[
-        tuple[int, Array[Any], int, int, ReadLayout, _DirectPlan | None]
+        tuple[int, ZarrArray, int, int, tuple[int, int] | None, ReadLayout]
     ] = []
-    for position, (array, start, stop) in enumerate(requests):
+    for position, request in enumerate(requests):
+        array, start, stop, columns = _unpack(request)
         _check_row_range(start, stop)
         layout = read_layout(array)
         if layout is not None:
-            plan = _plan_direct(layout, start, stop, None)
-            planned.append((position, array, start, stop, layout, plan))
-    runs = [(item[4], item[5].runs) for item in planned if item[5] is not None]
-    fetched = iter(sync(_fetch_all(runs)) if runs else [])
+            planned.append((position, array, start, stop, columns, layout))
+    plans = [
+        _plan_direct(layout, start, stop, columns)
+        for _, _, start, stop, columns, layout in planned
+    ]
+    reads = [
+        (item[5], plan.runs)
+        for item, plan in zip(planned, plans, strict=True)
+        if plan is not None
+    ]
+    fetched = iter(sync(_fetch_runs(reads)) if reads else [])
     results: list[RowsFetch | None] = [None] * len(requests)
-    for position, array, start, stop, layout, plan in planned:
+    for item, plan in zip(planned, plans, strict=True):
+        position, array, start, stop, columns, layout = item
         shards = next(fetched) if plan is not None else []
-        results[position] = RowsFetch(array, start, stop, layout, plan, shards)
+        results[position] = RowsFetch(
+            array, start, stop, layout, plan, shards, columns
+        )
     return results
+
+
+def _unpack(
+    request: RowsRequest,
+) -> tuple[ZarrArray, int, int, tuple[int, int] | None]:
+    """Return the array, rows, and channels that a request names."""
+    match request:
+        case (array, start, stop, first, last):
+            _check_column_range(first, last)
+            return array, start, stop, (first, last)
+        case (target, start, stop):
+            array, columns = _target(target)
+            return array, start, stop, columns
+        case _:
+            raise ValueError(
+                "a request must be (array, start, stop) or (array, start, "
+                f"stop, first_column, stop_column), got {len(request)} items"
+            )
 
 
 def _target(
@@ -1061,7 +1099,7 @@ def _read(
                 return np.asarray(array[start:stop])
             return np.asarray(array[start:stop, columns[0] : columns[1]])
         plan = _plan_direct(layout, start, stop, columns)
-        shards = sync(_fetch_shards(layout, plan.runs)) if plan else []
+        shards = sync(_fetch_runs([(layout, plan.runs)]))[0] if plan else []
         fetch = RowsFetch(array, start, stop, layout, plan, shards, columns)
     elif (
         fetch.array is not array
@@ -1311,62 +1349,116 @@ class _Placement:
         return self._scratch, (index, (slice(None), slice(low, high)))
 
 
-async def _fetch_shards(
-    layout: ReadLayout, runs: Sequence[_ShardRun]
-) -> list[_FetchedShard | None]:
-    """Fetch the bytes of every run at once, one coroutine for each shard."""
-    return await asyncio.gather(*(_fetch_shard(layout, run) for run in runs))
+@dataclass(frozen=True, slots=True, eq=False)
+class _LoadedShard:
+    """The index of a shard, and its whole object when one request took it.
+
+    Attributes:
+        index: The index of the shard.
+        data: The bytes of the whole shard object, or None.
+    """
+
+    index: ShardIndex
+    data: npt.NDArray[np.uint8] | None
 
 
-async def _fetch_all(
+type _ShardKey = tuple[int, str, ShardCoordinates]
+
+
+async def _fetch_runs(
     reads: Sequence[tuple[ReadLayout, Sequence[_ShardRun]]],
 ) -> list[list[_FetchedShard | None]]:
-    """Fetch the runs of several arrays at once."""
-    return list(
-        await asyncio.gather(
-            *(_fetch_shards(layout, runs) for layout, runs in reads)
-        )
-    )
+    """Fetch the bytes of the runs of several reads.
 
-
-async def _fetch_shard(
-    layout: ReadLayout, run: _ShardRun
-) -> _FetchedShard | None:
-    """Fetch the bytes that decode the chunks of a run from a shard object.
-
-    A run of every chunk of a shard with no cached index takes the whole object
-    in one request. Any other run takes the index first, unless the cache holds
-    it, then one request for each range that the plan names.
+    The fetch has two steps. The first takes every index that the cache does
+    not hold, once for each shard, in one gather. A run of every chunk of a
+    shard with no cached index takes the whole object, which holds the index.
+    The second step plans the ranges of every run and takes them in one
+    gather.
 
     Returns:
-        The plan and the fetched bytes. None when the shard object is absent.
+        For each read, the fetched bytes of each run. None marks a shard
+        object that is absent.
     """
-    path = layout.shard_path(run.shard)
-    prototype = default_buffer_prototype()
-    entries = layout.chunks_per_shard * layout.column_slots
-    table_bytes = _INDEX_ENTRY_BYTES * entries + _INDEX_CHECKSUM_BYTES
-    index = _SHARD_INDEXES.get(path.store, layout.path, run.shard)
-    whole_object: npt.NDArray[np.uint8] | None = None
-    if index is None:
+    jobs = [
+        (layout, run, layout.shard_path(run.shard))
+        for layout, runs in reads
+        for run in runs
+    ]
+    loaded = await _load_shards(jobs)
+    fetched = await asyncio.gather(
+        *(
+            _fetch_pieces(layout, run, path, loaded)
+            for layout, run, path in jobs
+        )
+    )
+    results: list[list[_FetchedShard | None]] = []
+    position = 0
+    for _, runs in reads:
+        results.append(fetched[position : position + len(runs)])
+        position += len(runs)
+    return results
+
+
+def _shard_key(
+    layout: ReadLayout, run: _ShardRun, path: StorePath
+) -> _ShardKey:
+    """Return the key that names the shard of a run."""
+    return id(path.store), layout.path, run.shard
+
+
+async def _load_shards(
+    jobs: Sequence[tuple[ReadLayout, _ShardRun, StorePath]],
+) -> dict[_ShardKey, _LoadedShard | None]:
+    """Return the index of every shard that the jobs touch.
+
+    A shard object that is absent maps to None. Each cold shard takes one
+    request, and the requests run together.
+    """
+    loaded: dict[_ShardKey, _LoadedShard | None] = {}
+    cold: dict[_ShardKey, tuple[ReadLayout, _ShardRun, StorePath]] = {}
+    whole: set[_ShardKey] = set()
+    for layout, run, path in jobs:
+        key = _shard_key(layout, run, path)
+        index = _SHARD_INDEXES.get(path.store, layout.path, run.shard)
+        if index is not None:
+            loaded[key] = _LoadedShard(index, None)
+            continue
+        cold.setdefault(key, (layout, run, path))
         if run.slots == (0, layout.chunks_per_shard) and run.columns == (
             0,
             layout.column_slots,
         ):
-            whole = await path.get(prototype)
-            if whole is None:
-                return None
-            whole_object = whole.as_numpy_array()
-            table = whole_object[-table_bytes:]
-        else:
-            fetched = await path.get(prototype, SuffixByteRequest(table_bytes))
-            if fetched is None:
-                return None
-            table = fetched.as_numpy_array()
-        index = parse_index(table, entries, layout.path, run.shard)
-        _SHARD_INDEXES.put(path.store, layout.path, run.shard, index)
-    plan = plan_shard(index, layout.column_slots, run.slots, run.columns)
-    if whole_object is not None:
-        return _FetchedShard(plan, [(0, whole_object)] * len(plan.ranges))
+            whole.add(key)
+    results = await asyncio.gather(
+        *(
+            _load_shard(layout, run, path, key in whole)
+            for key, (layout, run, path) in cold.items()
+        )
+    )
+    loaded.update(zip(cold, results, strict=True))
+    return loaded
+
+
+async def _fetch_pieces(
+    layout: ReadLayout,
+    run: _ShardRun,
+    path: StorePath,
+    loaded: Mapping[_ShardKey, _LoadedShard | None],
+) -> _FetchedShard | None:
+    """Fetch the ranges that read the chunks of one run.
+
+    Returns:
+        The plan and the bytes of its ranges. None when the shard object is
+        absent or vanished.
+    """
+    shard = loaded[_shard_key(layout, run, path)]
+    if shard is None:
+        return None
+    plan = plan_shard(shard.index, layout.column_slots, run.slots, run.columns)
+    if shard.data is not None:
+        return _FetchedShard(plan, [(0, shard.data)] * len(plan.ranges))
+    prototype = default_buffer_prototype()
     buffers = await asyncio.gather(
         *(
             path.get(prototype, RangeByteRequest(item.start, item.stop))
@@ -1379,6 +1471,34 @@ async def _fetch_shard(
             return None
         pieces.append((item.start, buffer.as_numpy_array()))
     return _FetchedShard(plan, pieces)
+
+
+async def _load_shard(
+    layout: ReadLayout, run: _ShardRun, path: StorePath, whole: bool
+) -> _LoadedShard | None:
+    """Fetch the index of one shard, or the whole shard object.
+
+    Returns:
+        None when the shard object is absent.
+    """
+    prototype = default_buffer_prototype()
+    entries = layout.chunks_per_shard * layout.column_slots
+    table_bytes = _INDEX_ENTRY_BYTES * entries + _INDEX_CHECKSUM_BYTES
+    data: npt.NDArray[np.uint8] | None = None
+    if whole:
+        everything = await path.get(prototype)
+        if everything is None:
+            return None
+        data = everything.as_numpy_array()
+        table = data[-table_bytes:]
+    else:
+        fetched = await path.get(prototype, SuffixByteRequest(table_bytes))
+        if fetched is None:
+            return None
+        table = fetched.as_numpy_array()
+    index = parse_index(table, entries, layout.path, run.shard)
+    _SHARD_INDEXES.put(path.store, layout.path, run.shard, index)
+    return _LoadedShard(index, data)
 
 
 def read_int(array: Array[Any], index: int) -> int:

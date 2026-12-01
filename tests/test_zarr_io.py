@@ -3341,3 +3341,213 @@ def test_read_rows_of_a_channel_array_rejects_a_fetch_of_another_channel(
     fetches = fetch_rows([(array, 0, 100)])
     with pytest.raises(ValueError, match="channels"):
         read_rows(ChannelArray(array, 1), 0, 100, fetches[0])
+
+
+# fetch_rows with channels
+
+CHANNELS = 5
+
+
+class _KindStore(WrapperStore):
+    """Record the key and the kind of range of every get of a chunk object."""
+
+    def __init__(self, store):
+        super().__init__(store)
+        self.calls = []
+
+    async def get(self, key, prototype, byte_range=None):
+        if key.startswith("raw/c/"):
+            self.calls.append((key, type(byte_range).__name__))
+        return await super().get(key, prototype, byte_range)
+
+
+@pytest.fixture
+def group_store(tmp_path):
+    """Return a store over an array with channel chunks, and its array."""
+    channel_zarr_array(
+        tmp_path,
+        (CHANNELS,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+    )
+    store = _KindStore(LocalStore(tmp_path / "bundle", read_only=True))
+    return store, zarr.open_array(store, path="raw")
+
+
+def test_fetch_rows_takes_the_indexes_of_every_channel_before_the_data(
+    group_store,
+):
+    store, array = group_store
+    requests = [(ChannelArray(array, k), 10, 100) for k in range(CHANNELS)]
+    fetches = fetch_rows(requests)
+    kinds = [kind for _, kind in store.calls]
+    assert (
+        kinds
+        == ["SuffixByteRequest"] * CHANNELS + ["RangeByteRequest"] * CHANNELS
+    )
+    store.calls.clear()
+    rows = [
+        read_rows(channel, start, stop, fetch)
+        for (channel, start, stop), fetch in zip(requests, fetches, strict=True)
+    ]
+    assert store.calls == []
+    for (channel, start, stop), got in zip(requests, rows, strict=True):
+        assert_same(got, np.asarray(array[start:stop, channel.column]))
+
+
+def test_fetch_rows_takes_the_index_of_a_shard_once(group_store):
+    store, array = group_store
+    channel = ChannelArray(array, 2)
+    requests = [(channel, 0, 20), (channel, 100, 130), (channel, 5, 6)]
+    fetches = fetch_rows(requests)
+    kinds = [kind for _, kind in store.calls]
+    assert kinds == ["SuffixByteRequest"] + ["RangeByteRequest"] * 3
+    for (_, start, stop), fetch in zip(requests, fetches, strict=True):
+        assert_same(
+            read_rows(channel, start, stop, fetch),
+            np.asarray(array[start:stop, 2]),
+        )
+
+
+def test_fetch_rows_takes_a_whole_shard_in_one_request(group_store):
+    store, array = group_store
+    channels = [ChannelArray(array, k) for k in (1, 3)]
+    fetches = fetch_rows([(channel, 0, SHARD_ROWS) for channel in channels])
+    assert sorted(store.calls) == [
+        ("raw/c/0/1", "NoneType"),
+        ("raw/c/0/3", "NoneType"),
+    ]
+    for channel, fetch in zip(channels, fetches, strict=True):
+        assert_same(
+            read_rows(channel, 0, SHARD_ROWS, fetch),
+            np.asarray(array[:SHARD_ROWS, channel.column]),
+        )
+
+
+def test_fetch_rows_skips_the_index_of_a_cached_shard(group_store):
+    store, array = group_store
+    channel = ChannelArray(array, 4)
+    read_rows(channel, 0, 10)
+    store.calls.clear()
+    fetch_rows([(channel, 20, 30)])
+    assert [kind for _, kind in store.calls] == ["RangeByteRequest"]
+
+
+def test_fetch_rows_takes_a_channel_range_with_five_items(group_store):
+    store, array = group_store
+    requests = [(array, 0, 300, 1, 4), (array, 40, 60, 0, CHANNELS)]
+    fetches = fetch_rows(requests)
+    assert all(fetch is not None for fetch in fetches)
+    store.calls.clear()
+    blocks = [
+        read_columns(array, start, stop, first, last, fetch)
+        for (_, start, stop, first, last), fetch in zip(
+            requests, fetches, strict=True
+        )
+    ]
+    assert store.calls == []
+    for (_, start, stop, first, last), block in zip(
+        requests, blocks, strict=True
+    ):
+        assert_same(block, zarr_block(array, start, stop, first, last))
+
+
+def test_fetch_rows_mixes_every_kind_of_request_in_one_call(
+    group_store, tmp_path, monkeypatch
+):
+    _, array = group_store
+    other = filled_array(tmp_path / "other", 500)
+    calls = []
+    real = zarr_io.sync
+
+    def counting(coroutine):
+        calls.append(coroutine)
+        return real(coroutine)
+
+    monkeypatch.setattr(zarr_io, "sync", counting)
+    channel = ChannelArray(array, 1)
+    requests = [(channel, 3, 90), (array, 0, 200, 2, 4), (other, 10, 400)]
+    fetches = fetch_rows(requests)
+    assert len(calls) == 1
+    assert_same(
+        read_rows(channel, 3, 90, fetches[0]), np.asarray(array[3:90, 1])
+    )
+    assert_same(
+        read_columns(array, 0, 200, 2, 4, fetches[1]),
+        zarr_block(array, 0, 200, 2, 4),
+    )
+    assert_same(
+        read_rows(other, 10, 400, fetches[2]), zarr_rows(other, 10, 400)
+    )
+
+
+def test_fetch_rows_fills_a_channel_whose_shard_object_is_absent(tmp_path):
+    array = channel_zarr_array(
+        tmp_path,
+        (CHANNELS,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+    )
+    channel_shard_file(array, 1, 2).unlink()
+    channels = [ChannelArray(array, k) for k in (1, 2)]
+    requests = [(channel, 0, CHANNEL_ROWS) for channel in channels]
+    for channel, fetch in zip(channels, fetch_rows(requests), strict=True):
+        rows = read_rows(channel, 0, CHANNEL_ROWS, fetch)
+        assert_same(rows, np.asarray(array[:, channel.column]))
+    assert np.isnan(read_rows(channels[1], SHARD_ROWS, 2 * SHARD_ROWS)).all()
+
+
+def test_fetch_rows_returns_nothing_for_a_channel_of_a_foreign_array(tmp_path):
+    array = open_group(tmp_path / "gzip").create_array(
+        name="raw",
+        shape=(300, 3),
+        chunks=(64, 1),
+        shards=(256, 1),
+        dtype=np.float32,
+        compressors=GzipCodec(),
+    )
+    array[:] = random_values(300, np.float32, (3,))
+    assert fetch_rows([(ChannelArray(array, 1), 0, 100)]) == [None]
+    assert fetch_rows([(array, 0, 100, 0, 2)]) == [None]
+
+
+def test_fetch_rows_rejects_a_channel_range_that_is_reversed(group_store):
+    _, array = group_store
+    with pytest.raises(ValueError, match="channel range"):
+        fetch_rows([(array, 0, 10, 3, 1)])
+
+
+def test_fetch_rows_rejects_a_request_of_four_items(group_store):
+    _, array = group_store
+    with pytest.raises(ValueError, match="got 4 items"):
+        fetch_rows([(array, 0, 10, 3)])
+
+
+def test_read_columns_rejects_a_fetch_of_other_channels(group_store):
+    _, array = group_store
+    (fetch,) = fetch_rows([(array, 0, 100, 0, 2)])
+    with pytest.raises(ValueError, match=r"channels \[0, 2\).*\[1, 3\)"):
+        read_columns(array, 0, 100, 1, 3, fetch)
+
+
+def test_fetch_rows_names_the_array_and_shard_of_a_corrupt_channel_index(
+    tmp_path,
+):
+    array = channel_zarr_array(
+        tmp_path,
+        (CHANNELS,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+    )
+    path = channel_shard_file(array, 1, 3)
+    data = bytearray(path.read_bytes())
+    data[-10] ^= 1
+    path.write_bytes(bytes(data))
+    with pytest.raises(ValueError, match=r"shard 1/3 of array raw"):
+        fetch_rows([(ChannelArray(array, 3), SHARD_ROWS, SHARD_ROWS + 10)])
