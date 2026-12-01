@@ -18,6 +18,7 @@ from timeseries_zarr.shard_read import (
 )
 from timeseries_zarr.shards import (
     BufferShardSink,
+    ChunkCodec,
     ChunkEncoder,
     ShardLayout,
     ShardWriter,
@@ -39,7 +40,7 @@ def make_encoder(
         chunks_per_shard=SLOTS,
         trailing_shape=trailing,
         length=rows * SLOTS,
-        zstd_level=3,
+        codec=ChunkCodec("zstd", 3),
         fill_value=fill,
         open_sink=lambda index: BufferShardSink(lambda data: None),
     )

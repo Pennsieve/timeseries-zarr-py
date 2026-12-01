@@ -17,7 +17,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 import google_crc32c
 import numpy as np
@@ -182,6 +182,19 @@ class BatchedShardSink:
 
 
 @dataclass(frozen=True)
+class ChunkCodec:
+    """The compression of every inner chunk of an array.
+
+    Attributes:
+        name: The compression codec that follows the bytes codec.
+        level: The compression level of the codec.
+    """
+
+    name: Literal["zstd"]
+    level: int
+
+
+@dataclass(frozen=True)
 class ShardLayout:
     """The shape and encoding of one sharded array, as the shard writer needs it.
 
@@ -193,7 +206,7 @@ class ShardLayout:
         length: The rows of the array. The last chunk pads to chunk_rows with
             fill_value, and the chunks of the last shard past the array end
             are missing.
-        zstd_level: The Zstd level of every chunk.
+        codec: The compression of every chunk.
         fill_value: The value that pads a short last chunk.
         open_sink: Returns the sink of the shard with the given index along
             axis 0.
@@ -204,7 +217,7 @@ class ShardLayout:
     chunks_per_shard: int
     trailing_shape: tuple[int, ...]
     length: int
-    zstd_level: int
+    codec: ChunkCodec
     fill_value: float
     open_sink: Callable[[int], ShardSink]
 
@@ -226,7 +239,7 @@ class ChunkEncoder:
         self._chunk_shape = (layout.chunk_rows, *layout.trailing_shape)
         self._dtype = layout.dtype.newbyteorder("<")
         self._fill_value = layout.fill_value
-        self._zstd = Zstd(level=layout.zstd_level, checksum=False)
+        self._zstd = Zstd(level=layout.codec.level, checksum=False)
 
     def encode(self, rows: npt.NDArray[np.generic]) -> bytes:
         """Return the stored bytes of one chunk.

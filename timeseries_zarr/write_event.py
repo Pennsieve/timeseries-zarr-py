@@ -51,6 +51,7 @@ from timeseries_zarr.protocols import (
     source_provenance,
     source_waveform_event_sample,
 )
+from timeseries_zarr.shards import ChunkCodec
 from timeseries_zarr.sizing import chunk_and_shard
 from timeseries_zarr.streaming import (
     BlockReadableArray,
@@ -110,7 +111,7 @@ def write_events_array(
     source: EventChannelSource,
     reference_us: int,
     sizing: ChunkShard,
-    zstd_level: int,
+    codec: ChunkCodec,
 ) -> ZarrArray:
     """Create the events array under group and stream the event times into it.
 
@@ -124,7 +125,7 @@ def write_events_array(
         reference_us: Reference time in microseconds since the Unix epoch.
             The source times are in the same unit.
         sizing: Chunk and shard shapes of the array.
-        zstd_level: Zstandard compression level.
+        codec: The compression of the chunks.
 
     Returns:
         The created array.
@@ -141,7 +142,7 @@ def write_events_array(
         sizing.chunk_shape,
         sizing.shard_shape,
         {},
-        zstd_level,
+        codec,
         dimension_names=(EVENT_DIMENSION,),
     )
     previous_last: int | None = None
@@ -171,7 +172,7 @@ def write_durations_array(
     group: ZarrGroup,
     source: EventChannelSource,
     sizing: ChunkShard,
-    zstd_level: int,
+    codec: ChunkCodec,
     *,
     reference_us: int = 0,
 ) -> ZarrArray:
@@ -184,7 +185,7 @@ def write_durations_array(
         group: Channel group to create the array in.
         source: Source of the durations.
         sizing: Chunk and shard shapes of the array.
-        zstd_level: Zstandard compression level.
+        codec: The compression of the chunks.
         reference_us: Reference time in microseconds since the Unix epoch,
             which the end of each interval counts from.
 
@@ -208,7 +209,7 @@ def write_durations_array(
         sizing.chunk_shape,
         sizing.shard_shape,
         {},
-        zstd_level,
+        codec,
         dimension_names=(EVENT_DIMENSION,),
     )
 
@@ -234,7 +235,7 @@ def write_labels_array(
     group: ZarrGroup,
     source: EventChannelSource,
     sizing: ChunkShard,
-    zstd_level: int,
+    codec: ChunkCodec,
 ) -> ZarrArray:
     """Create the labels array under group and stream the event labels into it.
 
@@ -247,7 +248,7 @@ def write_labels_array(
         group: Channel group to create the array in.
         source: Source of the labels.
         sizing: Chunk and shard shapes of the array.
-        zstd_level: Zstandard compression level.
+        codec: The compression of the chunks.
 
     Returns:
         The created array.
@@ -271,7 +272,7 @@ def write_labels_array(
         sizing.chunk_shape,
         sizing.shard_shape,
         {},
-        zstd_level,
+        codec,
         dimension_names=(EVENT_DIMENSION,),
     )
 
@@ -323,7 +324,7 @@ def write_text_array(
     group: ZarrGroup,
     source: EventChannelSource,
     sizing: ChunkShard,
-    zstd_level: int,
+    codec: ChunkCodec,
 ) -> ZarrArray:
     """Create the text array under group and stream the event texts into it.
 
@@ -336,7 +337,7 @@ def write_text_array(
         source: Source of the texts.
         sizing: Chunk and shard shapes of the (num_events, W) shape, with the
             width axis whole.
-        zstd_level: Zstandard compression level.
+        codec: The compression of the chunks.
 
     Returns:
         The created array.
@@ -355,7 +356,7 @@ def write_text_array(
         sizing.chunk_shape,
         sizing.shard_shape,
         {},
-        zstd_level,
+        codec,
         dimension_names=(EVENT_DIMENSION, None),
     )
 
@@ -379,7 +380,7 @@ def write_channels_array(
     channel_indices: Mapping[str, int],
     max_index: int,
     sizing: ChunkShard,
-    zstd_level: int,
+    codec: ChunkCodec,
 ) -> ZarrArray:
     """Create the channels array under group and stream the event bitmasks in.
 
@@ -395,7 +396,7 @@ def write_channels_array(
         max_index: Largest channel index in the bundle.
         sizing: Chunk and shard shapes of the (num_events, M) shape, with the
             width axis whole.
-        zstd_level: Zstandard compression level.
+        codec: The compression of the chunks.
 
     Returns:
         The created array.
@@ -414,7 +415,7 @@ def write_channels_array(
         sizing.chunk_shape,
         sizing.shard_shape,
         {},
-        zstd_level,
+        codec,
         dimension_names=(EVENT_DIMENSION, None),
     )
 
@@ -529,7 +530,7 @@ def write_waveform_mean_array(
         sizing.chunk_shape,
         sizing.shard_shape,
         attrs,
-        opts.zstd_level,
+        opts.chunk_codec,
         dimension_names=(LABEL_DIMENSION, None),
     )
     write_region(array, 0, means)
@@ -666,7 +667,7 @@ def write_count_levels(
             sizing.chunk_shape,
             sizing.shard_shape,
             {},
-            opts.zstd_level,
+            opts.chunk_codec,
             dimension_names=(TIME_DIMENSION, LABEL_DIMENSION),
         )
         shard_rows = sizing.shard_shape[0]
@@ -848,24 +849,26 @@ def write_event_channel(
         )
 
     write_events_array(
-        group, source, reference_us, sizing(INT64_BYTES), opts.zstd_level
+        group, source, reference_us, sizing(INT64_BYTES), opts.chunk_codec
     )
     if "durations" in columns:
         write_durations_array(
             group,
             source,
             sizing(INT64_BYTES),
-            opts.zstd_level,
+            opts.chunk_codec,
             reference_us=reference_us,
         )
     if "labels" in columns:
-        write_labels_array(group, source, sizing(UINT16_BYTES), opts.zstd_level)
+        write_labels_array(
+            group, source, sizing(UINT16_BYTES), opts.chunk_codec
+        )
     if "text" in columns:
         write_text_array(
             group,
             source,
             _row_sizing(total, _stored_text_width(source), UINT8_BYTES, opts),
-            opts.zstd_level,
+            opts.chunk_codec,
         )
     if "channels" in columns:
         write_channels_array(
@@ -874,7 +877,7 @@ def write_event_channel(
             channel_indices,
             max_index,
             _row_sizing(total, channels_width(max_index), UINT8_BYTES, opts),
-            opts.zstd_level,
+            opts.chunk_codec,
         )
     if "waveform_mean" in columns:
         write_waveform_mean_array(

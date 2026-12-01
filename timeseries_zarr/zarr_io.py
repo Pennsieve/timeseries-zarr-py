@@ -37,6 +37,7 @@ from timeseries_zarr.shard_read import (
 )
 from timeseries_zarr.shards import (
     BufferShardSink,
+    ChunkCodec,
     FileShardSink,
     ShardLayout,
     ShardSink,
@@ -127,7 +128,7 @@ def create_array(
     chunk_shape: tuple[int, ...],
     shard_shape: tuple[int, ...],
     attrs: dict[str, object],
-    zstd_level: int,
+    codec: ChunkCodec,
     *,
     dimension_names: Sequence[str | None] | None = None,
 ) -> Array[Any]:
@@ -153,7 +154,7 @@ def create_array(
             along each axis.
         shard_shape: The shape of an outer shard.
         attrs: The attributes of the array, stored verbatim in its zarr.json.
-        zstd_level: The Zstd level of the inner chunks.
+        codec: The compression of the inner chunks.
         dimension_names: One name for each axis, with None for an axis that
             has no name. Omitted when None.
 
@@ -167,7 +168,7 @@ def create_array(
         dtype=dtype,
         chunks=chunk_shape,
         shards=shard_shape,
-        compressors=ZstdCodec(level=zstd_level),
+        compressors=ZstdCodec(level=codec.level),
         serializer=BytesCodec(endian="little"),
         attributes=cast("dict[str, JSON]", attrs),
         fill_value=float("nan") if is_float else 0,
@@ -194,7 +195,7 @@ def array_metadata(
     dtype: npt.DTypeLike,
     chunk_shape: tuple[int, ...],
     shard_shape: tuple[int, ...],
-    zstd_level: int,
+    codec: ChunkCodec,
     attrs: dict[str, object],
     *,
     dimension_names: Sequence[str | None] | None = None,
@@ -210,7 +211,7 @@ def array_metadata(
         chunk_shape: The shape of an inner chunk. It must divide shard_shape
             along each axis.
         shard_shape: The shape of an outer shard.
-        zstd_level: The Zstd level of the inner chunks.
+        codec: The compression of the inner chunks.
         attrs: The attributes of the array, stored verbatim.
         dimension_names: One name for each axis, with None for an axis that
             has no name. Omitted when None.
@@ -236,7 +237,7 @@ def array_metadata(
                 chunk_shape=chunk_shape,
                 codecs=[
                     BytesCodec(endian="little"),
-                    ZstdCodec(level=zstd_level),
+                    ZstdCodec(level=codec.level),
                 ],
             )
         ],
@@ -334,7 +335,7 @@ def shard_layout(array: Array[Any]) -> ShardLayout:
         chunks_per_shard=chain.chunks_per_shard,
         trailing_shape=array.shape[1:],
         length=array.shape[0],
-        zstd_level=chain.zstd_level,
+        codec=chain.codec,
         fill_value=fill_value,
         open_sink=open_sink,
     )
@@ -345,7 +346,7 @@ class _Chain(NamedTuple):
 
     metadata: ArrayV3Metadata
     dtype: np.dtype[Any]
-    zstd_level: int
+    codec: ChunkCodec
     chunk_rows: int
     chunks_per_shard: int
 
@@ -353,7 +354,7 @@ class _Chain(NamedTuple):
 def _check_chain(array: Array[Any]) -> _Chain:
     """Return the facts of array when it holds the chain shards.py writes.
 
-    The chain is v3 metadata and the codecs that _zstd_level checks, with whole
+    The chain is v3 metadata and the codecs that _chunk_codec checks, with whole
     rows in every chunk and shard.
 
     Raises:
@@ -366,7 +367,7 @@ def _check_chain(array: Array[Any]) -> _Chain:
             f"{metadata.zarr_format}"
         )
     dtype = np.dtype(array.dtype)
-    zstd_level = _zstd_level(array.path, metadata, dtype)
+    codec = _chunk_codec(array.path, metadata, dtype)
     chunks = array.chunks
     shards = array.shards
     if shards is None or not (chunks[1:] == shards[1:] == array.shape[1:]):
@@ -374,15 +375,13 @@ def _check_chain(array: Array[Any]) -> _Chain:
             f"{array.path} must hold whole rows in every chunk and shard, "
             f"got shape {array.shape}, chunks {chunks}, shards {shards}"
         )
-    return _Chain(
-        metadata, dtype, zstd_level, chunks[0], shards[0] // chunks[0]
-    )
+    return _Chain(metadata, dtype, codec, chunks[0], shards[0] // chunks[0])
 
 
-def _zstd_level(
+def _chunk_codec(
     path: str, metadata: ArrayV3Metadata, dtype: np.dtype[Any]
-) -> int:
-    """Return the Zstd level of metadata when it holds the chain shard_layout encodes.
+) -> ChunkCodec:
+    """Return the chunk codec of the chain that shard_layout encodes.
 
     Raises:
         ValueError: If the codec chain is anything else.
@@ -419,7 +418,7 @@ def _zstd_level(
             f"{found}; the index location must be end, got "
             f"{sharding.index_location}"
         )
-    return int(level)
+    return ChunkCodec("zstd", int(level))
 
 
 def read_layout(array: Array[Any]) -> ReadLayout | None:

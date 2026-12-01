@@ -39,7 +39,12 @@ from timeseries_zarr import open_bundle, zarr_io
 from timeseries_zarr.attrs import root_attrs
 from timeseries_zarr.bundle import write_bundle
 from timeseries_zarr.extras import missing_extra_message
-from timeseries_zarr.shards import ArrayWriter, BufferShardSink, FileShardSink
+from timeseries_zarr.shards import (
+    ArrayWriter,
+    BufferShardSink,
+    ChunkCodec,
+    FileShardSink,
+)
 from timeseries_zarr.types import WriteOpts
 from timeseries_zarr.zarr_io import (
     _SHARD_INDEXES,
@@ -115,7 +120,14 @@ def test_create_group_with_attrs_empty_attrs(tmp_path):
 def test_create_array_shape_and_dtype(tmp_path):
     path = tmp_path / "bundle"
     create_array(
-        open_group(path), "lvl", (1000,), np.float32, (256,), (512,), {}, 5
+        open_group(path),
+        "lvl",
+        (1000,),
+        np.float32,
+        (256,),
+        (512,),
+        {},
+        ChunkCodec("zstd", 5),
     )
     arr = open_group(path)["lvl"]
     assert arr.shape == (1000,)
@@ -125,7 +137,14 @@ def test_create_array_shape_and_dtype(tmp_path):
 def test_create_array_chunk_and_shard_grid(tmp_path):
     path = tmp_path / "bundle"
     create_array(
-        open_group(path), "lvl", (1000,), np.float32, (256,), (512,), {}, 5
+        open_group(path),
+        "lvl",
+        (1000,),
+        np.float32,
+        (256,),
+        (512,),
+        {},
+        ChunkCodec("zstd", 5),
     )
     arr = open_group(path)["lvl"]
     assert arr.chunks == (256,)
@@ -142,7 +161,7 @@ def test_create_array_rank2_keeps_envelope_axis(tmp_path):
         (256, 2),
         (512, 2),
         {},
-        5,
+        ChunkCodec("zstd", 5),
     )
     arr = open_group(path)["lvl"]
     assert arr.shape == (500, 2)
@@ -153,7 +172,14 @@ def test_create_array_rank2_keeps_envelope_axis(tmp_path):
 def test_create_array_uses_zstd_at_level(tmp_path):
     path = tmp_path / "bundle"
     create_array(
-        open_group(path), "lvl", (1000,), np.float32, (256,), (512,), {}, 7
+        open_group(path),
+        "lvl",
+        (1000,),
+        np.float32,
+        (256,),
+        (512,),
+        {},
+        ChunkCodec("zstd", 7),
     )
     arr = open_group(path)["lvl"]
     sharding = arr.metadata.codecs[0]
@@ -174,9 +200,20 @@ def _inner_bytes_codec(document):
 @pytest.mark.parametrize("dtype", [np.float32, np.int64, np.uint16, np.uint32])
 def test_multi_byte_arrays_declare_little_endian_bytes(tmp_path, dtype):
     path = tmp_path / "bundle"
-    create_array(open_group(path), "a", (10,), dtype, (5,), (10,), {}, 3)
+    create_array(
+        open_group(path),
+        "a",
+        (10,),
+        dtype,
+        (5,),
+        (10,),
+        {},
+        ChunkCodec("zstd", 3),
+    )
     created = json.loads((path / "a" / "zarr.json").read_text())
-    declared = array_metadata((10,), dtype, (5,), (10,), 3, {}).to_dict()
+    declared = array_metadata(
+        (10,), dtype, (5,), (10,), ChunkCodec("zstd", 3), {}
+    ).to_dict()
     for document in (created, declared):
         assert _inner_bytes_codec(document)["configuration"] == {
             "endian": "little"
@@ -185,9 +222,20 @@ def test_multi_byte_arrays_declare_little_endian_bytes(tmp_path, dtype):
 
 def test_one_byte_arrays_declare_no_big_endian_bytes(tmp_path):
     path = tmp_path / "bundle"
-    create_array(open_group(path), "a", (10,), np.uint8, (5,), (10,), {}, 3)
+    create_array(
+        open_group(path),
+        "a",
+        (10,),
+        np.uint8,
+        (5,),
+        (10,),
+        {},
+        ChunkCodec("zstd", 3),
+    )
     created = json.loads((path / "a" / "zarr.json").read_text())
-    declared = array_metadata((10,), np.uint8, (5,), (10,), 3, {}).to_dict()
+    declared = array_metadata(
+        (10,), np.uint8, (5,), (10,), ChunkCodec("zstd", 3), {}
+    ).to_dict()
     for document in (created, declared):
         configuration = _inner_bytes_codec(document).get("configuration", {})
         assert configuration.get("endian", "little") == "little"
@@ -198,7 +246,14 @@ def test_create_array_sets_attrs_verbatim(tmp_path):
     path = tmp_path / "bundle"
     attrs = {"period_us": 31.25}
     create_array(
-        open_group(path), "lvl", (1000,), np.float32, (256,), (512,), attrs, 5
+        open_group(path),
+        "lvl",
+        (1000,),
+        np.float32,
+        (256,),
+        (512,),
+        attrs,
+        ChunkCodec("zstd", 5),
     )
     assert dict(open_group(path)["lvl"].attrs) == attrs
 
@@ -207,7 +262,14 @@ def _make_array(path, shape):
     chunk = (4, *shape[1:])
     shard = (8, *shape[1:])
     return create_array(
-        open_group(path), "lvl", shape, np.float32, chunk, shard, {}, 5
+        open_group(path),
+        "lvl",
+        shape,
+        np.float32,
+        chunk,
+        shard,
+        {},
+        ChunkCodec("zstd", 5),
     )
 
 
@@ -248,7 +310,14 @@ def _shard_files(path, name):
 def test_create_array_writes_all_fill_shards_rank1(tmp_path):
     path = tmp_path / "bundle"
     arr = create_array(
-        open_group(path), "lvl", (12,), np.float32, (4,), (8,), {}, 5
+        open_group(path),
+        "lvl",
+        (12,),
+        np.float32,
+        (4,),
+        (8,),
+        {},
+        ChunkCodec("zstd", 5),
     )
     write_region(arr, 0, np.zeros(8, dtype=np.float32))
     write_region(arr, 8, np.zeros(4, dtype=np.float32))
@@ -258,7 +327,14 @@ def test_create_array_writes_all_fill_shards_rank1(tmp_path):
 def test_create_array_writes_all_fill_shard_rank2(tmp_path):
     path = tmp_path / "bundle"
     arr = create_array(
-        open_group(path), "lvl", (6, 2), np.float32, (4, 2), (8, 2), {}, 5
+        open_group(path),
+        "lvl",
+        (6, 2),
+        np.float32,
+        (4, 2),
+        (8, 2),
+        {},
+        ChunkCodec("zstd", 5),
     )
     write_region(arr, 0, np.zeros((6, 2), dtype=np.float32))
     assert _shard_files(path, "lvl") == ["lvl/c/0/0"]
@@ -267,7 +343,9 @@ def test_create_array_writes_all_fill_shard_rank2(tmp_path):
 def _build_tree(path):
     root = open_group(path)
     child = create_group_with_attrs(root, "0", {"kind": "continuous"})
-    create_array(child, "lvl", (8,), np.float32, (4,), (8,), {}, 5)
+    create_array(
+        child, "lvl", (8,), np.float32, (4,), (8,), {}, ChunkCodec("zstd", 5)
+    )
     return root
 
 
@@ -297,7 +375,16 @@ def _node(path, *parts):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_create_array_float_arrays_declare_nan_fill(tmp_path, dtype):
     path = tmp_path / "bundle"
-    arr = create_array(open_group(path), "a", (16,), dtype, (4,), (8,), {}, 5)
+    arr = create_array(
+        open_group(path),
+        "a",
+        (16,),
+        dtype,
+        (4,),
+        (8,),
+        {},
+        ChunkCodec("zstd", 5),
+    )
     assert _node(path, "a")["fill_value"] == "NaN"
     assert np.isnan(arr[:]).all()
 
@@ -305,7 +392,16 @@ def test_create_array_float_arrays_declare_nan_fill(tmp_path, dtype):
 @pytest.mark.parametrize("dtype", [np.int64, np.uint8, np.uint16, np.uint32])
 def test_create_array_integer_arrays_declare_zero_fill(tmp_path, dtype):
     path = tmp_path / "bundle"
-    arr = create_array(open_group(path), "a", (16,), dtype, (4,), (8,), {}, 5)
+    arr = create_array(
+        open_group(path),
+        "a",
+        (16,),
+        dtype,
+        (4,),
+        (8,),
+        {},
+        ChunkCodec("zstd", 5),
+    )
     assert _node(path, "a")["fill_value"] == 0
     assert not arr[:].any()
 
@@ -320,7 +416,7 @@ def test_create_array_stores_dimension_names(tmp_path):
         (4, 2),
         (8, 2),
         {},
-        5,
+        ChunkCodec("zstd", 5),
         dimension_names=("time", None),
     )
     assert _node(path, "a")["dimension_names"] == ["time", None]
@@ -328,7 +424,16 @@ def test_create_array_stores_dimension_names(tmp_path):
 
 def test_create_array_without_dimension_names_stores_none(tmp_path):
     path = tmp_path / "bundle"
-    create_array(open_group(path), "a", (16,), np.float32, (4,), (8,), {}, 5)
+    create_array(
+        open_group(path),
+        "a",
+        (16,),
+        np.float32,
+        (4,),
+        (8,),
+        {},
+        ChunkCodec("zstd", 5),
+    )
     assert "dimension_names" not in _node(path, "a")
 
 
@@ -342,7 +447,7 @@ def test_create_array_rejects_dimension_names_of_the_wrong_length(tmp_path):
             (4, 2),
             (8, 2),
             {},
-            5,
+            ChunkCodec("zstd", 5),
             dimension_names=("time",),
         )
 
@@ -354,7 +459,16 @@ def _inner_codecs(path, name):
 
 def test_create_array_compresses_with_zstd_by_default(tmp_path):
     path = tmp_path / "bundle"
-    create_array(open_group(path), "a", (16,), np.float32, (4,), (8,), {}, 5)
+    create_array(
+        open_group(path),
+        "a",
+        (16,),
+        np.float32,
+        (4,),
+        (8,),
+        {},
+        ChunkCodec("zstd", 5),
+    )
     assert _inner_codecs(path, "a") == ["bytes", "zstd"]
 
 
@@ -407,15 +521,26 @@ def _write_reader_tree(path):
     channel = create_group_with_attrs(
         root, "0", {"tsz": {"kind": "continuous"}}
     )
-    raw = create_array(channel, "raw", (10,), np.float32, (4,), (8,), {}, 5)
+    raw = create_array(
+        channel, "raw", (10,), np.float32, (4,), (8,), {}, ChunkCodec("zstd", 5)
+    )
     write_region(raw, 0, np.arange(10, dtype=np.float32))
     level = create_group_with_attrs(channel, "1", {})
     minmax = create_array(
-        level, "minmax", (3, 2), np.float32, (4, 2), (8, 2), {}, 5
+        level,
+        "minmax",
+        (3, 2),
+        np.float32,
+        (4, 2),
+        (8, 2),
+        {},
+        ChunkCodec("zstd", 5),
     )
     write_region(minmax, 0, np.arange(6, dtype=np.float32).reshape(3, 2))
     event = create_group_with_attrs(root, "4", {"tsz": {"kind": "event"}})
-    events = create_array(event, "events", (5,), np.int64, (8,), (8,), {}, 5)
+    events = create_array(
+        event, "events", (5,), np.int64, (8,), (8,), {}, ChunkCodec("zstd", 5)
+    )
     write_region(events, 0, np.arange(5, dtype=np.int64) * 10)
     consolidate(root)
     (path / "recording.json").write_text(_RECORDING_TEXT)
@@ -1068,9 +1193,8 @@ def sharded_array(tmp_path, shape=(1000,), dtype=np.float32, name="raw", **kw):
     chunks = kw.pop("chunks", (64, *shape[1:]))
     shards = kw.pop("shards", (256, *shape[1:]))
     group = open_group(tmp_path / "bundle")
-    return create_array(
-        group, name, shape, dtype, chunks, shards, {}, kw.pop("level", 3)
-    )
+    codec = ChunkCodec("zstd", kw.pop("level", 3))
+    return create_array(group, name, shape, dtype, chunks, shards, {}, codec)
 
 
 def rewrite_metadata(array, edit):
@@ -1088,7 +1212,7 @@ def test_shard_layout_reads_the_geometry_of_a_rank_1_array(tmp_path):
     assert layout.chunks_per_shard == 4
     assert layout.trailing_shape == ()
     assert layout.length == 1000
-    assert layout.zstd_level == 7
+    assert layout.codec == ChunkCodec("zstd", 7)
     assert np.isnan(layout.fill_value)
 
 
@@ -1126,7 +1250,14 @@ def test_shard_layout_sink_names_the_chunk_key_of_a_nested_rank_2_array(
     group = open_group(tmp_path / "bundle")
     child = create_group_with_attrs(group, "0", {})
     array = create_array(
-        child, "minmax", (500, 2), np.float32, (64, 2), (256, 2), {}, 3
+        child,
+        "minmax",
+        (500, 2),
+        np.float32,
+        (64, 2),
+        (256, 2),
+        {},
+        ChunkCodec("zstd", 3),
     )
     sink = shard_layout(array).open_sink(1)
     sink.append(b"y")
@@ -1285,7 +1416,14 @@ def test_shard_layout_rejects_an_index_without_a_checksum(tmp_path):
 def test_shard_layout_rejects_a_chunked_trailing_axis(tmp_path):
     group = open_group(tmp_path / "bundle")
     array = create_array(
-        group, "wide", (500, 4), np.float32, (64, 2), (256, 4), {}, 3
+        group,
+        "wide",
+        (500, 4),
+        np.float32,
+        (64, 2),
+        (256, 4),
+        {},
+        ChunkCodec("zstd", 3),
     )
     with pytest.raises(ValueError, match="whole rows"):
         shard_layout(array)
@@ -1337,12 +1475,18 @@ def test_array_metadata_writes_the_zarr_json_that_create_array_writes(
         chunk,
         shard,
         attrs,
-        4,
+        ChunkCodec("zstd", 4),
         dimension_names=names,
     )
     root = open_group(tmp_path / "actual")
     metadata = array_metadata(
-        shape, dtype, chunk, shard, 4, attrs, dimension_names=names
+        shape,
+        dtype,
+        chunk,
+        shard,
+        ChunkCodec("zstd", 4),
+        attrs,
+        dimension_names=names,
     )
     create_nodes(root, {"member": metadata})
     assert (tmp_path / "actual" / "member" / "zarr.json").read_bytes() == (
@@ -1373,7 +1517,13 @@ def test_group_metadata_without_attributes_writes_the_same_zarr_json(tmp_path):
 def test_array_metadata_rejects_dimension_names_of_the_wrong_length():
     with pytest.raises(ValueError, match="dimension_names"):
         array_metadata(
-            (8, 2), np.float32, (4, 2), (8, 2), 3, {}, dimension_names=("time",)
+            (8, 2),
+            np.float32,
+            (4, 2),
+            (8, 2),
+            ChunkCodec("zstd", 3),
+            {},
+            dimension_names=("time",),
         )
 
 
@@ -1383,9 +1533,13 @@ def test_create_nodes_returns_a_handle_for_each_path(tmp_path):
         root,
         {
             "0": group_metadata({"a": 1}),
-            "0/raw": array_metadata((8,), np.float32, (4,), (8,), 3, {}),
+            "0/raw": array_metadata(
+                (8,), np.float32, (4,), (8,), ChunkCodec("zstd", 3), {}
+            ),
             "0/1": group_metadata({}),
-            "0/1/count": array_metadata((2,), np.uint32, (2,), (2,), 3, {}),
+            "0/1/count": array_metadata(
+                (2,), np.uint32, (2,), (2,), ChunkCodec("zstd", 3), {}
+            ),
         },
     )
     assert sorted(handles) == ["0", "0/1", "0/1/count", "0/raw"]
@@ -1401,7 +1555,11 @@ def test_create_nodes_creates_the_nodes_below_a_nested_group(tmp_path):
     parent = create_group_with_attrs(root, "parent", {"keep": True})
     handles = create_nodes(
         parent,
-        {"7/raw": array_metadata((8,), np.float32, (4,), (8,), 3, {})},
+        {
+            "7/raw": array_metadata(
+                (8,), np.float32, (4,), (8,), ChunkCodec("zstd", 3), {}
+            )
+        },
     )
     assert handles["7/raw"].path == "parent/7/raw"
     assert (tmp_path / "bundle" / "parent" / "7" / "zarr.json").is_file()
@@ -1429,7 +1587,11 @@ def test_create_nodes_handle_writes_every_all_fill_shard(tmp_path):
     root = open_group(tmp_path / "bundle")
     handles = create_nodes(
         root,
-        {"lvl": array_metadata((12,), np.float32, (4,), (8,), 5, {})},
+        {
+            "lvl": array_metadata(
+                (12,), np.float32, (4,), (8,), ChunkCodec("zstd", 5), {}
+            )
+        },
     )
     array = handles["lvl"]
     write_region(array, 0, np.zeros(8, dtype=np.float32))
@@ -1440,7 +1602,12 @@ def test_create_nodes_handle_writes_every_all_fill_shard(tmp_path):
 def test_create_nodes_works_in_a_memory_store():
     root = zarr.open_group(MemoryStore(), mode="a", zarr_format=3)
     handles = create_nodes(
-        root, {"0/raw": array_metadata((8,), np.float32, (4,), (8,), 3, {})}
+        root,
+        {
+            "0/raw": array_metadata(
+                (8,), np.float32, (4,), (8,), ChunkCodec("zstd", 3), {}
+            )
+        },
     )
     assert handles["0/raw"].shape == (8,)
     assert root["0"]["raw"].shape == (8,)
@@ -1704,7 +1871,7 @@ def _foreign_chunked_trailing_axis(tmp_path):
         (64, 2),
         (256, 4),
         {},
-        3,
+        ChunkCodec("zstd", 3),
     )
 
 
@@ -1928,7 +2095,14 @@ def test_read_rows_fills_rows_in_shards_the_writer_never_created(tmp_path):
     values = random_values(1000, np.float32, seed=2)
     group = open_group(tmp_path / "bundle")
     array = create_array(
-        group, "raw", (1000,), np.float32, (CHUNK_ROWS,), (SHARD_ROWS,), {}, 3
+        group,
+        "raw",
+        (1000,),
+        np.float32,
+        (CHUNK_ROWS,),
+        (SHARD_ROWS,),
+        {},
+        ChunkCodec("zstd", 3),
     )
     write_region(array, 0, values[: 2 * SHARD_ROWS])
     assert not shard_file(array, 2).exists()

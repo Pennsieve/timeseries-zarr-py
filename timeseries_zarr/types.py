@@ -14,6 +14,7 @@ from timeseries_zarr.constants import (
     max_levels_for,
     normalize_factors,
 )
+from timeseries_zarr.shards import ChunkCodec
 
 
 def _available_cpus() -> int:
@@ -229,6 +230,11 @@ class WriteOpts:
     def worker_count(self) -> int:
         """The threads to use: max_workers, or the available CPUs when None."""
         return self.max_workers or _available_cpus()
+
+    @property
+    def chunk_codec(self) -> ChunkCodec:
+        """The compression of every inner chunk."""
+        return ChunkCodec("zstd", self.zstd_level)
 
     @property
     def continuous_factors(self) -> tuple[int, ...]:

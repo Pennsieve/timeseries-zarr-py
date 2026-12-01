@@ -15,6 +15,7 @@ from timeseries_zarr.constants import (
     WAVEFORM_MEAN_KEY,
 )
 from timeseries_zarr.counts import plan_count_levels
+from timeseries_zarr.shards import ChunkCodec
 from timeseries_zarr.types import ChunkShard, WriteOpts
 from timeseries_zarr.write_event import (
     _row_sizing,
@@ -37,7 +38,9 @@ def _sizing():
 
 def _write(tmp_path, source, reference_us=0, sizing=None):
     group = open_group(tmp_path / "bundle")
-    write_events_array(group, source, reference_us, sizing or _sizing(), 5)
+    write_events_array(
+        group, source, reference_us, sizing or _sizing(), ChunkCodec("zstd", 5)
+    )
     return open_group(tmp_path / "bundle")
 
 
@@ -172,7 +175,11 @@ def test_write_events_array_accepts_the_times_next_to_the_time_limit(
 def _write_durations(tmp_path, source, sizing=None, reference_us=0):
     group = open_group(tmp_path / "bundle")
     write_durations_array(
-        group, source, sizing or _sizing(), 5, reference_us=reference_us
+        group,
+        source,
+        sizing or _sizing(),
+        ChunkCodec("zstd", 5),
+        reference_us=reference_us,
     )
     return open_group(tmp_path / "bundle")
 
@@ -300,7 +307,9 @@ def test_write_durations_array_rejects_a_source_without_a_duration_bound(
 
 def _write_labels(tmp_path, source, sizing=None):
     group = open_group(tmp_path / "bundle")
-    write_labels_array(group, source, sizing or _sizing(), 5)
+    write_labels_array(
+        group, source, sizing or _sizing(), ChunkCodec("zstd", 5)
+    )
     return open_group(tmp_path / "bundle")
 
 
@@ -428,7 +437,7 @@ def _text_sizing(width):
 
 def _write_text(tmp_path, source, width):
     group = open_group(tmp_path / "bundle")
-    write_text_array(group, source, _text_sizing(width), 5)
+    write_text_array(group, source, _text_sizing(width), ChunkCodec("zstd", 5))
     return open_group(tmp_path / "bundle")
 
 
@@ -559,7 +568,9 @@ def _mask_sizing(width):
 def _write_channels(tmp_path, source, max_index=9, keys=_KEYS):
     group = open_group(tmp_path / "bundle")
     sizing = _mask_sizing(channels_rows([[]], max_index).shape[1])
-    write_channels_array(group, source, keys, max_index, sizing, 5)
+    write_channels_array(
+        group, source, keys, max_index, sizing, ChunkCodec("zstd", 5)
+    )
     return open_group(tmp_path / "bundle")
 
 

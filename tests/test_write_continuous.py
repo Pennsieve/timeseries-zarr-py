@@ -19,7 +19,7 @@ from timeseries_zarr.constants import (
     level_widths,
 )
 from timeseries_zarr.planning import level_period_us, plan_levels
-from timeseries_zarr.shards import ArrayWriter, FileShardSink
+from timeseries_zarr.shards import ArrayWriter, ChunkCodec, FileShardSink
 from timeseries_zarr.sizing import level_sizing
 from timeseries_zarr.streaming import scale_block
 from timeseries_zarr.types import ChunkShard, LevelPlan, WriteOpts
@@ -182,7 +182,7 @@ def test_create_raw_declares_shape_dtype_and_time_dimension(
     tmp_path: Path,
 ) -> None:
     group = open_group(tmp_path / "bundle")
-    created = create_raw(group, 26, _sizing(), 5)
+    created = create_raw(group, 26, _sizing(), ChunkCodec("zstd", 5))
     stored = open_group(tmp_path / "bundle")[RAW_KEY]
     assert created.shape == (26,)
     assert stored.shape == (26,)
@@ -206,7 +206,13 @@ def test_create_level_creates_a_group_named_by_the_level_with_its_period(
     tmp_path,
 ):
     parent = open_group(tmp_path / "bundle")
-    create_level(parent, _level_plan(level=3), _level_sizing(), 5, False)
+    create_level(
+        parent,
+        _level_plan(level=3),
+        _level_sizing(),
+        ChunkCodec("zstd", 5),
+        False,
+    )
     group = open_group(tmp_path / "bundle")["3"]
     assert dict(group.attrs) == {"tsz": {"period_us": 125.0}}
 
@@ -222,7 +228,9 @@ def test_create_level_holds_the_members_write_var_selects(
     tmp_path, write_var, expected
 ):
     parent = open_group(tmp_path / "bundle")
-    members = create_level(parent, _level_plan(), _level_sizing(), 5, write_var)
+    members = create_level(
+        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), write_var
+    )
     group = open_group(tmp_path / "bundle")["1"]
     assert sorted(group.array_keys()) == sorted(expected)
     assert (members.var is None) == (not write_var)
@@ -230,7 +238,9 @@ def test_create_level_holds_the_members_write_var_selects(
 
 def test_create_level_member_shapes_and_dtypes(tmp_path):
     parent = open_group(tmp_path / "bundle")
-    members = create_level(parent, _level_plan(), _level_sizing(), 5, True)
+    members = create_level(
+        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), True
+    )
     assert members.minmax.shape == (20, 2)
     assert members.minmax.dtype == np.float32
     for array in (members.mean, members.var):
@@ -242,7 +252,9 @@ def test_create_level_member_shapes_and_dtypes(tmp_path):
 
 def test_create_level_names_the_bin_axis_time(tmp_path):
     parent = open_group(tmp_path / "bundle")
-    members = create_level(parent, _level_plan(), _level_sizing(), 5, True)
+    members = create_level(
+        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), True
+    )
     assert members.minmax.metadata.dimension_names == ("time", None)
     for array in (members.mean, members.var, members.count):
         assert array.metadata.dimension_names == ("time",)
@@ -250,7 +262,9 @@ def test_create_level_names_the_bin_axis_time(tmp_path):
 
 def test_create_level_floats_fill_nan_and_count_fills_zero(tmp_path):
     parent = open_group(tmp_path / "bundle")
-    members = create_level(parent, _level_plan(), _level_sizing(), 5, True)
+    members = create_level(
+        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), True
+    )
     for array in (members.minmax, members.mean, members.var):
         assert np.isnan(array.fill_value)
     assert members.count.fill_value == 0
@@ -258,7 +272,9 @@ def test_create_level_floats_fill_nan_and_count_fills_zero(tmp_path):
 
 def test_create_level_members_share_the_minmax_row_counts(tmp_path):
     parent = open_group(tmp_path / "bundle")
-    members = create_level(parent, _level_plan(), _level_sizing(), 5, True)
+    members = create_level(
+        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), True
+    )
     assert (members.minmax.chunks, members.minmax.shards) == ((4, 2), (8, 2))
     for array in (members.mean, members.var, members.count):
         assert (array.chunks, array.shards) == ((4,), (8,))
@@ -267,7 +283,13 @@ def test_create_level_members_share_the_minmax_row_counts(tmp_path):
 def test_create_level_rejects_a_level_below_one(tmp_path):
     parent = open_group(tmp_path / "bundle")
     with pytest.raises(ValueError, match="level"):
-        create_level(parent, _level_plan(level=0), _level_sizing(), 5, False)
+        create_level(
+            parent,
+            _level_plan(level=0),
+            _level_sizing(),
+            ChunkCodec("zstd", 5),
+            False,
+        )
 
 
 _OPTS = WriteOpts(min_bins=2, max_levels=8, inner_len=8, target_shard_bytes=128)

@@ -56,7 +56,12 @@ from timeseries_zarr.protocols import (
     source_runs,
 )
 from timeseries_zarr.runs import Placement, check_source_runs, place_runs
-from timeseries_zarr.shards import AppendBudget, ArrayWriter, ShardLayout
+from timeseries_zarr.shards import (
+    AppendBudget,
+    ArrayWriter,
+    ChunkCodec,
+    ShardLayout,
+)
 from timeseries_zarr.sizing import (
     chunk_and_shard,
     level_sizing,
@@ -174,7 +179,7 @@ def create_channel_group(
 
 
 def _raw_metadata(
-    num_samples: int, sizing: ChunkShard, zstd_level: int
+    num_samples: int, sizing: ChunkShard, codec: ChunkCodec
 ) -> NodeMetadata:
     """Return the metadata of the raw array, as create_raw stores it."""
     return array_metadata(
@@ -182,7 +187,7 @@ def _raw_metadata(
         np.float32,
         sizing.chunk_shape,
         sizing.shard_shape,
-        zstd_level,
+        codec,
         {},
         dimension_names=(TIME_DIMENSION,),
     )
@@ -192,7 +197,7 @@ def create_raw(
     group: ZarrGroup,
     num_samples: int,
     sizing: ChunkShard,
-    zstd_level: int,
+    codec: ChunkCodec,
 ) -> ZarrArray:
     """Create the raw array under group, with every sample unwritten.
 
@@ -205,19 +210,19 @@ def create_raw(
         group: The channel group.
         num_samples: The length of the array.
         sizing: The chunk and shard shapes.
-        zstd_level: The Zstandard compression level.
+        codec: The compression of the chunks.
 
     Returns:
         The new array.
     """
-    metadata = _raw_metadata(num_samples, sizing, zstd_level)
+    metadata = _raw_metadata(num_samples, sizing, codec)
     return cast("ZarrArray", create_nodes(group, {RAW_KEY: metadata})[RAW_KEY])
 
 
 def _level_metadata(
     plan: LevelPlan,
     sizing: ChunkShard,
-    zstd_level: int,
+    codec: ChunkCodec,
     write_var: bool,
     prefix: str = "",
 ) -> dict[str, NodeMetadata]:
@@ -243,7 +248,7 @@ def _level_metadata(
             dtype,
             array_sizing.chunk_shape,
             array_sizing.shard_shape,
-            zstd_level,
+            codec,
             {},
             dimension_names=dimension_names,
         )
@@ -295,7 +300,7 @@ def create_level(
     parent: ZarrGroup,
     plan: LevelPlan,
     sizing: ChunkShard,
-    zstd_level: int,
+    codec: ChunkCodec,
     write_var: bool,
 ) -> LevelMembers[ZarrArray]:
     """Create the level group named by plan.level with its member arrays.
@@ -310,7 +315,7 @@ def create_level(
         parent: The channel group.
         plan: The size and period of the level.
         sizing: The chunk and shard shapes of minmax.
-        zstd_level: The Zstandard compression level.
+        codec: The compression of the chunks.
         write_var: Whether to create the var member.
 
     Returns:
@@ -322,7 +327,7 @@ def create_level(
     if plan.level < 1:
         raise ValueError("levels are numbered from 1; raw is not a level")
     handles = create_nodes(
-        parent, _level_metadata(plan, sizing, zstd_level, write_var)
+        parent, _level_metadata(plan, sizing, codec, write_var)
     )
     return _level_members(handles, plan, write_var)
 
@@ -586,7 +591,7 @@ def _add_channel_nodes(
     nodes[f"{index}/{RAW_KEY}"] = _raw_metadata(
         num_samples,
         raw_sizing(num_samples, opts.inner_len, opts.target_shard_bytes),
-        opts.zstd_level,
+        opts.chunk_codec,
     )
     if placement.table.shape[0] >= _MIN_RUNS_FOR_TABLE:
         runs_sizing = _runs_sizing(placement, opts)
@@ -595,7 +600,7 @@ def _add_channel_nodes(
             np.int64,
             runs_sizing.chunk_shape,
             runs_sizing.shard_shape,
-            opts.zstd_level,
+            opts.chunk_codec,
             {},
             dimension_names=(RUN_DIMENSION, None),
         )
@@ -606,7 +611,7 @@ def _add_channel_nodes(
                 level_sizing(
                     plan.bins, opts.inner_len, opts.target_shard_bytes
                 ),
-                opts.zstd_level,
+                opts.chunk_codec,
                 opts.write_var,
                 prefix=f"{index}/",
             )

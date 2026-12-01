@@ -28,6 +28,7 @@ from timeseries_zarr.attrs import (
     waveform_array_attrs,
 )
 from timeseries_zarr.constants import FORMAT_VERSION, TIME_LIMIT_US
+from timeseries_zarr.shards import ChunkCodec
 from timeseries_zarr.zarr_io import (
     consolidate,
     create_array,
@@ -1001,7 +1002,7 @@ def test_parsers_read_the_attributes_of_a_reopened_bundle(tmp_path):
         (4, 8),
         (4, 8),
         waveform_array_attrs(31.25, 3),
-        1,
+        ChunkCodec("zstd", 1),
     )
     consolidate(root)
 

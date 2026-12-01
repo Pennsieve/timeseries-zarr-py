@@ -6,6 +6,7 @@ import zarr
 from zarr.core.sync import sync
 from zarr.storage import StorePath
 
+from timeseries_zarr.shards import ChunkCodec
 from timeseries_zarr.validate_arrays import (
     ArrayLayout,
     check_array,
@@ -38,7 +39,7 @@ def _make(root, name, rows, dtype="float32", inner=4, shard=12, trailing=()):
         (inner, *trailing),
         (shard, *trailing),
         {},
-        3,
+        ChunkCodec("zstd", 3),
     )
 
 

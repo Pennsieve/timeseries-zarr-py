@@ -46,6 +46,7 @@ from timeseries_zarr.constants import (
 )
 from timeseries_zarr.planning import level_period_us
 from timeseries_zarr.runs import Run
+from timeseries_zarr.shards import ChunkCodec
 from timeseries_zarr.zarr_io import (
     consolidate,
     create_array,
@@ -470,7 +471,7 @@ def _write_rows(group, name, data, dimension_names=None, attrs=None):
         (ODD_INNER_ROWS, *trailing),
         (ODD_SHARD_ROWS, *trailing),
         {} if attrs is None else attrs,
-        ODD_ZSTD_LEVEL,
+        ChunkCodec("zstd", ODD_ZSTD_LEVEL),
         dimension_names=dimension_names,
     )
     for start in range(0, data.shape[0], ODD_SHARD_ROWS):

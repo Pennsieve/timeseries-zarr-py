@@ -14,6 +14,7 @@ from timeseries_zarr.shards import (
     ArrayWriter,
     BatchedShardSink,
     BufferShardSink,
+    ChunkCodec,
     ChunkEncoder,
     FileShardSink,
     ShardLayout,
@@ -44,6 +45,9 @@ class ListSink:
         return b"".join(self.parts)
 
 
+ZSTD3 = ChunkCodec("zstd", 3)
+
+
 def make_layout(
     sinks,
     length,
@@ -62,7 +66,7 @@ def make_layout(
         chunks_per_shard=CHUNKS_PER_SHARD,
         trailing_shape=trailing,
         length=length,
-        zstd_level=level,
+        codec=ChunkCodec("zstd", level),
         fill_value=fill,
         open_sink=open_sink,
     )
@@ -319,7 +323,7 @@ def test_buffer_sink_shard_equals_file_sink_shard(tmp_path):
             chunks_per_shard=CHUNKS_PER_SHARD,
             trailing_shape=(),
             length=values.shape[0],
-            zstd_level=3,
+            codec=ChunkCodec("zstd", 3),
             fill_value=float("nan"),
             open_sink=factory,
         )
@@ -516,7 +520,7 @@ def shard_key(index, trailing):
     return "/".join([str(index), *["0"] * len(trailing)])
 
 
-def file_layout(array_dir: Path, length, dtype, trailing, level):
+def file_layout(array_dir: Path, length, dtype, trailing, codec):
     fill = float("nan") if np.issubdtype(dtype, np.floating) else 0
 
     def open_sink(index):
@@ -528,7 +532,7 @@ def file_layout(array_dir: Path, length, dtype, trailing, level):
         chunks_per_shard=CHUNKS_PER_SHARD,
         trailing_shape=trailing,
         length=length,
-        zstd_level=level,
+        codec=codec,
         fill_value=fill,
         open_sink=open_sink,
     )
@@ -551,11 +555,13 @@ def test_shards_equal_the_bytes_zarr_writes(tmp_path, dtype, trailing, length):
     chunk = (CHUNK_ROWS, *trailing)
     shard = (SHARD_ROWS, *trailing)
     array = create_array(
-        group, "a", (length, *trailing), dtype, chunk, shard, {}, 3
+        group, "a", (length, *trailing), dtype, chunk, shard, {}, ZSTD3
     )
     array[:] = values
 
-    layout = file_layout(tmp_path / "ours" / "a", length, dtype, trailing, 3)
+    layout = file_layout(
+        tmp_path / "ours" / "a", length, dtype, trailing, ZSTD3
+    )
     writer = ArrayWriter(layout)
     start = 0
     for block in (37, 500, 1, 64, 10_000):
@@ -581,11 +587,17 @@ def test_shards_equal_the_bytes_zarr_writes_at_each_zstd_level(tmp_path, level):
         (CHUNK_ROWS,),
         (SHARD_ROWS,),
         {},
-        level,
+        ChunkCodec("zstd", level),
     )
     array[:] = values
     writer = ArrayWriter(
-        file_layout(tmp_path / "ours" / "a", length, np.float32, (), level)
+        file_layout(
+            tmp_path / "ours" / "a",
+            length,
+            np.float32,
+            (),
+            ChunkCodec("zstd", level),
+        )
     )
     writer.push(values)
     writer.finish()
@@ -602,11 +614,18 @@ def test_shards_equal_the_bytes_zarr_writes_for_nan_and_infinity(tmp_path):
     values[5::13] = -np.inf
     group = open_group(tmp_path / "zarr")
     array = create_array(
-        group, "a", (length,), np.float32, (CHUNK_ROWS,), (SHARD_ROWS,), {}, 3
+        group,
+        "a",
+        (length,),
+        np.float32,
+        (CHUNK_ROWS,),
+        (SHARD_ROWS,),
+        {},
+        ZSTD3,
     )
     array[:] = values
     writer = ArrayWriter(
-        file_layout(tmp_path / "ours" / "a", length, np.float32, (), 3)
+        file_layout(tmp_path / "ours" / "a", length, np.float32, (), ZSTD3)
     )
     writer.push(values)
     writer.finish()
@@ -628,10 +647,10 @@ def test_zarr_reads_back_the_shards_it_did_not_write(tmp_path, dtype, trailing):
         (CHUNK_ROWS, *trailing),
         (SHARD_ROWS, *trailing),
         {},
-        3,
+        ZSTD3,
     )
     writer = ArrayWriter(
-        file_layout(tmp_path / "bundle" / "a", length, dtype, trailing, 3)
+        file_layout(tmp_path / "bundle" / "a", length, dtype, trailing, ZSTD3)
     )
     writer.push(values)
     writer.finish()
