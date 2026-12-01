@@ -94,6 +94,18 @@ def parse_index(
     return index
 
 
+def present_mask(entries: ShardIndex) -> npt.NDArray[np.bool_]:
+    """Return which slots of an index table hold a chunk.
+
+    Args:
+        entries: Index entries of shape (slots, 2).
+    """
+    missing: npt.NDArray[np.bool_] = (entries[:, 0] == _MISSING) & (
+        entries[:, 1] == _MISSING
+    )
+    return ~missing
+
+
 def chunk_span(
     index: ShardIndex, first_slot: int, stop_slot: int
 ) -> tuple[int, int] | None:
@@ -116,7 +128,7 @@ def chunk_span(
     """
     _check_slots(index, first_slot, stop_slot)
     entries = index[first_slot:stop_slot]
-    present = ~((entries[:, 0] == _MISSING) & (entries[:, 1] == _MISSING))
+    present = present_mask(entries)
     if not present.any():
         return None
     offsets = entries[present, 0]

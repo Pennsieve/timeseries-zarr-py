@@ -92,6 +92,12 @@ SHARD_INDEX_CACHE_BYTES: Final = 64 * 2**20
 The index of a shard with 512 chunk slots takes 8196 bytes.
 """
 
+RANGE_MAX_BYTES: Final = 8 * 2**20
+"""Most bytes of one ranged read that the reader merges from adjacent chunks.
+
+A single chunk above this size is still read as one range.
+"""
+
 MIN_DECIMATION_FACTOR: Final = 2
 """Smallest ratio of the bin widths of consecutive levels."""
 
