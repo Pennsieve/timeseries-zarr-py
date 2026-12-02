@@ -52,6 +52,7 @@ from timeseries_zarr.shard_read import (
     ShardCoordinates,
     ShardIndex,
     ShardIndexCache,
+    decode_blosc_frame,
     decode_chunk,
     parse_index,
 )
@@ -1691,6 +1692,15 @@ class _Placement:
         self._layout = layout
         self._plan = plan
         self._destination = destination
+        self._chunk_bytes = (
+            layout.chunk_rows * layout.chunk_columns * layout.dtype.itemsize
+        )
+        self._frames = (
+            layout.codec.name == "blosc"
+            and layout.channel_axis
+            and layout.trailing_shape == ()
+            and destination.select is None
+        )
         self._chunk_size = (
             layout.chunk_rows
             * layout.chunk_columns
@@ -1737,7 +1747,76 @@ class _Placement:
             byte_range.columns[part].tolist(),
             strict=True,
         )
+        if self._frames:
+            self._place_frames(run, chunks, data, data_offset)
+            return
         for offset, length, slot, column in chunks:
+            self._decode(run, slot, column, data, data_offset, offset, length)
+
+    def _place_frames(
+        self,
+        run: _ShardRun,
+        chunks: Iterable[tuple[int, int, int, int]],
+        data: npt.NDArray[np.uint8],
+        data_offset: int,
+    ) -> None:
+        """Decode Blosc chunks of an array with a channel axis.
+
+        A whole chunk of one channel decodes into its out. A whole chunk of
+        several channels decodes through scratch memory into the rows block.
+        Any other chunk, and any chunk that decode_blosc_frame refuses, takes
+        the general path.
+        """
+        layout, plan, destination = self._layout, self._plan, self._destination
+        chunk_rows, chunk_columns = layout.chunk_rows, layout.chunk_columns
+        row_base = run.shard[0] * layout.chunks_per_shard * chunk_rows
+        column_base = run.shard[1] * layout.column_slots
+        start, stop = plan.start, plan.stop
+        first_column, stop_column = plan.first_column, plan.stop_column
+        outs, block = destination.outs, destination.rows_block
+        dtype, chunk_bytes = layout.dtype, self._chunk_bytes
+        view = memoryview(data).cast("B")
+        total = len(view)
+        scratch = raw = None
+        for offset, length, slot, column in chunks:
+            first_row = row_base + slot * chunk_rows
+            first = (column_base + column) * chunk_columns
+            begin = offset - data_offset
+            if (
+                first_row >= start
+                and first_row + chunk_rows <= stop
+                and first >= first_column
+                and first + chunk_columns <= stop_column
+                and begin >= 0
+                and begin + length <= total
+            ):
+                low = first_row - start
+                frame = view[begin : begin + length]
+                if chunk_columns == 1:
+                    target = outs[first - first_column][low : low + chunk_rows]
+                    flags = target.flags
+                    if (
+                        target.dtype == dtype
+                        and flags.c_contiguous
+                        and flags.writeable
+                        and decode_blosc_frame(
+                            frame, target.view(np.uint8), chunk_bytes
+                        )
+                    ):
+                        continue
+                elif block is not None:
+                    if scratch is None:
+                        scratch = _scratch((chunk_rows, chunk_columns), dtype)
+                        raw = scratch.reshape(-1).view(np.uint8)
+                    if raw is not None and decode_blosc_frame(
+                        frame, raw, chunk_bytes
+                    ):
+                        number = first - first_column
+                        block[
+                            number : number + chunk_columns,
+                            low : low + chunk_rows,
+                        ] = scratch.T
+                        continue
             self._decode(run, slot, column, data, data_offset, offset, length)
 
     def fill_range(self, run: _ShardRun, byte_range: ByteRange) -> None:

@@ -495,6 +495,35 @@ def _decode_blosc(
     _raise_blosc_header(frame, chunk_bytes, slot, array_path, shard)
 
 
+def decode_blosc_frame(
+    frame: memoryview, target: npt.NDArray[np.uint8], chunk_bytes: int
+) -> bool:
+    """Decode one Blosc frame into target if the frame is sound.
+
+    The call builds no message and raises nothing for a frame that fails.
+    decode_chunk reports the reason for a frame that this call refuses.
+
+    Args:
+        frame: The stored bytes of the chunk.
+        target: A writable, C-contiguous array of the bytes of the chunk.
+        chunk_bytes: The bytes that the chunk decodes to.
+
+    Returns:
+        Whether the frame decoded into target.
+    """
+    if len(frame) < _BLOSC_HEADER_BYTES:
+        return False
+    size = _UINT32.unpack_from(frame, _BLOSC_NBYTES_OFFSET)[0]
+    stored = _UINT32.unpack_from(frame, _BLOSC_CBYTES_OFFSET)[0]
+    if size != chunk_bytes or stored > len(frame) or target.size != size:
+        return False
+    try:
+        _blosc_decompress(frame, target)
+    except (RuntimeError, ValueError):
+        return False
+    return True
+
+
 def _blosc_expected(
     slot: int | ShardCoordinates,
     array_path: str,

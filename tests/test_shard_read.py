@@ -13,6 +13,7 @@ from timeseries_zarr.shard_read import (
     ShardIndexCache,
     _frame_content_size,
     chunk_span,
+    decode_blosc_frame,
     decode_chunk,
     decode_chunks,
     parse_index,
@@ -343,6 +344,47 @@ def test_decode_rejects_a_blosc_frame_cut_short(name, cut):
         ValueError, match=rf"chunk 0 of shard {SHARD} of array {PATH}.*Blosc"
     ):
         decode_frames([frame[:-cut]], name, out)
+
+
+@pytest.mark.parametrize("name", ["blosc-zstd", "blosc-lz4"])
+def test_decode_blosc_frame_decodes_a_sound_frame(name):
+    values = make_values(CHUNK_ROWS)
+    out = np.zeros(CHUNK_ROWS, dtype=np.float32)
+    frame = memoryview(codec_frame(values, name))
+    assert decode_blosc_frame(frame, out.view(np.uint8), values.nbytes)
+    assert out.tobytes() == values.tobytes()
+
+
+@pytest.mark.parametrize("delta", [-1, 1])
+def test_decode_blosc_frame_refuses_a_chunk_of_the_wrong_size(delta):
+    frame = memoryview(
+        codec_frame(make_values(CHUNK_ROWS + delta), "blosc-zstd")
+    )
+    out = np.zeros(CHUNK_ROWS, dtype=np.float32)
+    assert not decode_blosc_frame(frame, out.view(np.uint8), out.nbytes)
+    assert (out == 0).all()
+
+
+@pytest.mark.parametrize("cut", [1, 5, 100])
+def test_decode_blosc_frame_refuses_a_frame_cut_short(cut):
+    frame = codec_frame(make_values(CHUNK_ROWS), "blosc-zstd")
+    out = np.zeros(CHUNK_ROWS, dtype=np.float32)
+    short = memoryview(frame[:-cut])
+    assert not decode_blosc_frame(short, out.view(np.uint8), out.nbytes)
+
+
+@pytest.mark.parametrize("length", [0, 15])
+def test_decode_blosc_frame_refuses_a_frame_shorter_than_a_header(length):
+    out = np.zeros(CHUNK_ROWS, dtype=np.float32)
+    frame = memoryview(b"b" * length)
+    assert not decode_blosc_frame(frame, out.view(np.uint8), out.nbytes)
+
+
+def test_decode_blosc_frame_refuses_a_target_of_another_size():
+    values = make_values(CHUNK_ROWS)
+    out = np.zeros(CHUNK_ROWS + 1, dtype=np.float32)
+    frame = memoryview(codec_frame(values, "blosc-zstd"))
+    assert not decode_blosc_frame(frame, out.view(np.uint8), values.nbytes)
 
 
 @pytest.mark.parametrize("length", [0, 15])

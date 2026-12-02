@@ -4100,6 +4100,70 @@ def test_read_into_fills_a_rows_block_with_one_copy_per_wide_chunk(
     assert all(np.isnan(out).all() for out in separate)
 
 
+@pytest.mark.parametrize("workers", READ_WORKER_COUNTS)
+def test_read_into_fills_a_rows_block_of_blosc_chunks_on_edge_windows(
+    tmp_path, workers
+):
+    compressor = CHANNEL_CODECS[1].values[0]
+    array = channel_zarr_array(
+        tmp_path,
+        (6,),
+        (CHUNK_ROWS, 2),
+        (SHARD_ROWS, 6),
+        compressor,
+        "lexicographic",
+    )
+    reads, blocks = [], []
+    for start, stop in edge_windows(CHANNEL_ROWS):
+        rows = max(0, min(stop, CHANNEL_ROWS) - start)
+        block = np.full((6, rows), np.nan, array.dtype)
+        blocks.append(block)
+        reads.append(
+            BlockRead(array, start, stop, 0, 6, list(block), None, block)
+        )
+    read_into(reads, workers)
+    for read, block in zip(reads, blocks, strict=True):
+        assert_same(block.T, zarr_block(array, read.start, read.stop, 0, 6))
+
+
+@pytest.mark.parametrize("columns", [1, 2])
+def test_read_into_decodes_a_frame_that_the_fast_decoder_refuses(
+    tmp_path, monkeypatch, columns
+):
+    compressor = CHANNEL_CODECS[1].values[0]
+    array = channel_zarr_array(
+        tmp_path,
+        (6,),
+        (CHUNK_ROWS, columns),
+        (SHARD_ROWS, 6),
+        compressor,
+        "lexicographic",
+    )
+    monkeypatch.setattr(zarr_io, "decode_blosc_frame", lambda *_: False)
+    block = np.full((6, CHANNEL_ROWS), np.nan, array.dtype)
+    read = BlockRead(array, 0, CHANNEL_ROWS, 0, 6, list(block), None, block)
+    read_into([read])
+    assert_same(block.T, zarr_block(array, 0, CHANNEL_ROWS, 0, 6))
+
+
+@pytest.mark.filterwarnings("ignore:invalid value encountered in cast")
+def test_read_into_converts_into_an_out_of_another_dtype(tmp_path):
+    dtype = np.float64
+    compressor = CHANNEL_CODECS[1].values[0]
+    array = channel_zarr_array(
+        tmp_path,
+        (3,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        compressor,
+        "lexicographic",
+    )
+    block = np.full((3, CHANNEL_ROWS), np.nan, dtype)
+    read_into([BlockRead(array, 0, CHANNEL_ROWS, 0, 3, list(block))])
+    expected = zarr_block(array, 0, CHANNEL_ROWS, 0, 3).astype(dtype)
+    assert_same(block.T, expected)
+
+
 def test_read_into_fills_the_chunks_of_an_absent_shard(group_store):
     store, array = group_store
     path = store._store.root / "raw" / "c" / "1" / "2"
