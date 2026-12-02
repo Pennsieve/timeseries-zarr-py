@@ -48,6 +48,7 @@ from timeseries_zarr.shards import (
 from timeseries_zarr.types import WriteOpts
 from timeseries_zarr.zarr_io import (
     _SHARD_INDEXES,
+    BlockRead,
     ChannelArray,
     _local_location,
     array_metadata,
@@ -64,6 +65,7 @@ from timeseries_zarr.zarr_io import (
     open_store_path,
     read_columns,
     read_int,
+    read_into,
     read_layout,
     read_rows,
     read_store_text,
@@ -2188,11 +2190,10 @@ def test_read_rows_sends_one_request_for_every_chunk_of_a_shard(tmp_path):
     ]
 
 
-def test_read_rows_returns_a_view_of_whole_chunks(tmp_path):
+def test_read_rows_returns_a_window_inside_one_chunk(tmp_path):
     array = filled_array(tmp_path, 1000)
     rows = read_rows(array, 70, 80)
-    assert rows.base is not None
-    assert rows.base.shape[0] % CHUNK_ROWS == 0
+    assert rows.shape == (10,)
     assert_same(rows, zarr_rows(array, 70, 80))
 
 
@@ -3633,3 +3634,259 @@ def test_prefetch_neighbors_in_the_channel_grid_of_a_group(
     channel[10]
     keys = sorted({key for key, _ in store.calls})
     assert keys == ["raw/c/0/1", "raw/c/0/2", "raw/c/0/3"]
+
+
+# read_into
+
+READ_WORKER_COUNTS = [1, 4, 32]
+
+
+def block_read(array, start, stop, first, last, select=None):
+    """Return a BlockRead with one empty out for each channel that exists."""
+    rows = max(0, min(stop, array.shape[0]) - start)
+    last = min(last, array.shape[1])
+    tail = array.shape[2:] if select is None else array.shape[2:-1]
+    outs = [
+        np.full((rows, *tail), np.nan, array.dtype)
+        for _ in range(max(0, last - first))
+    ]
+    return BlockRead(array, start, stop, first, last, outs, select)
+
+
+def expected_outs(array, read):
+    """Return the zarr rows of each channel of a BlockRead."""
+    block = zarr_block(
+        array, read.start, read.stop, read.first_column, read.stop_column
+    )
+    parts = [block[:, number] for number in range(block.shape[1])]
+    if read.select is not None:
+        parts = [part[..., read.select] for part in parts]
+    return parts
+
+
+@pytest.mark.parametrize("workers", READ_WORKER_COUNTS)
+@pytest.mark.parametrize("order", WRITE_ORDERS)
+@pytest.mark.parametrize(("tail", "chunks", "shards"), CHANNEL_SHAPES)
+def test_read_into_matches_zarr_on_edge_windows(
+    tmp_path, tail, chunks, shards, order, workers
+):
+    compressor = CHANNEL_CODECS[1].values[0]
+    array = channel_zarr_array(
+        tmp_path, tail, chunks, shards, compressor, order
+    )
+    reads = [
+        block_read(array, start, stop, first, last)
+        for start, stop in edge_windows(CHANNEL_ROWS)
+        for first, last in column_windows(tail[0])
+    ]
+    read_into(reads, workers)
+    for read in reads:
+        for out, expected in zip(
+            read.outs, expected_outs(array, read), strict=True
+        ):
+            assert_same(out, expected, f"{read.start} {read.stop}")
+
+
+@pytest.mark.parametrize("workers", READ_WORKER_COUNTS)
+def test_read_into_keeps_the_selected_index_of_a_trailing_axis(
+    tmp_path, workers
+):
+    compressor = CHANNEL_CODECS[0].values[0]
+    array = channel_zarr_array(
+        tmp_path,
+        (CHANNELS, 2),
+        (CHUNK_ROWS, 1, 2),
+        (SHARD_ROWS, 1, 2),
+        compressor,
+        "lexicographic",
+    )
+    reads = [
+        block_read(array, start, stop, 0, CHANNELS, select)
+        for start, stop in edge_windows(CHANNEL_ROWS)
+        for select in (0, 1)
+    ]
+    read_into(reads, workers)
+    for read in reads:
+        for out, expected in zip(
+            read.outs, expected_outs(array, read), strict=True
+        ):
+            assert_same(out, expected)
+
+
+def test_read_into_fills_a_strided_out(tmp_path):
+    compressor = CHANNEL_CODECS[0].values[0]
+    array = channel_zarr_array(
+        tmp_path,
+        (CHANNELS,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        compressor,
+        "lexicographic",
+    )
+    wide = np.zeros((CHANNEL_ROWS, 3), array.dtype)
+    read = BlockRead(
+        array, 0, CHANNEL_ROWS, 1, 4, [wide[:, 0], wide[:, 1], wide[:, 2]]
+    )
+    read_into([read])
+    assert_same(wide, zarr_block(array, 0, CHANNEL_ROWS, 1, 4))
+
+
+def test_read_into_fills_the_chunks_of_an_absent_shard(group_store):
+    store, array = group_store
+    path = store._store.root / "raw" / "c" / "1" / "2"
+    path.unlink()
+    read = block_read(array, 0, CHANNEL_ROWS, 1, 4)
+    read_into([read])
+    assert np.isnan(read.outs[1][SHARD_ROWS : 2 * SHARD_ROWS]).all()
+    assert not np.isnan(read.outs[0][SHARD_ROWS : 2 * SHARD_ROWS]).any()
+
+
+def test_read_into_reads_an_array_of_one_channel_with_whole_row_chunks(
+    tmp_path,
+):
+    array = filled_array(tmp_path, 1000, trailing=(1,))
+    read = block_read(array, 10, 700, 0, 1)
+    read_into([read])
+    assert_same(read.outs[0], zarr_rows(array, 10, 700)[:, 0])
+    assert read_layout(array).channel_axis is False
+
+
+def test_read_into_reads_channels_of_an_array_with_whole_row_chunks(tmp_path):
+    array = filled_array(tmp_path, 1000, trailing=(3,))
+    reads = [
+        block_read(array, 10, 700, 1, 3),
+        block_read(array, 0, 1000, 0, 5),
+    ]
+    read_into(reads)
+    for read in reads:
+        for out, expected in zip(
+            read.outs, expected_outs(array, read), strict=True
+        ):
+            assert_same(out, expected)
+
+
+def test_read_into_reads_an_array_that_has_no_layout_through_zarr(tmp_path):
+    array = channel_zarr_array(
+        tmp_path,
+        (CHANNELS,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        GzipCodec(level=1),
+        "lexicographic",
+    )
+    assert read_layout(array) is None
+    read = block_read(array, 30, 500, 1, 3)
+    read_into([read])
+    for out, expected in zip(
+        read.outs, expected_outs(array, read), strict=True
+    ):
+        assert_same(out, expected)
+
+
+def test_read_into_reads_several_arrays_in_one_call(tmp_path):
+    first = channel_zarr_array(
+        tmp_path / "first",
+        (CHANNELS,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+    )
+    second = channel_zarr_array(
+        tmp_path / "second",
+        (CHANNELS,),
+        (CHUNK_ROWS, 2),
+        (SHARD_ROWS, 6),
+        CHANNEL_CODECS[1].values[0],
+        "lexicographic",
+    )
+    reads = [
+        block_read(first, 0, 500, 0, 2),
+        block_read(second, 100, 600, 1, 5),
+    ]
+    read_into(reads, 4)
+    for read, array in zip(reads, (first, second), strict=True):
+        for out, expected in zip(
+            read.outs, expected_outs(array, read), strict=True
+        ):
+            assert_same(out, expected)
+
+
+def test_read_into_rejects_outs_that_do_not_fit(group_store):
+    _, array = group_store
+    read = BlockRead(array, 0, 100, 0, 2, [np.empty(100, array.dtype)])
+    with pytest.raises(ValueError, match="needs 2 outs of 100 rows"):
+        read_into([read])
+    short = BlockRead(array, 0, 100, 0, 1, [np.empty(99, array.dtype)])
+    with pytest.raises(ValueError, match="needs 1 outs of 100 rows"):
+        read_into([short])
+
+
+@pytest.mark.parametrize("workers", [0, -1])
+def test_read_into_rejects_fewer_than_one_worker(group_store, workers):
+    with pytest.raises(ValueError, match="max_workers must be at least 1"):
+        read_into([], workers)
+
+
+def test_read_into_names_the_shard_of_a_corrupt_index(tmp_path):
+    array = channel_zarr_array(
+        tmp_path,
+        (CHANNELS,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+    )
+    path = tmp_path / "bundle" / "raw" / "c" / "1" / "0"
+    data = bytearray(path.read_bytes())
+    data[-10] ^= 1
+    path.write_bytes(bytes(data))
+    read = block_read(array, 0, CHANNEL_ROWS, 0, 1)
+    with pytest.raises(ValueError, match=r"shard 1/0 of array raw"):
+        read_into([read], 4)
+
+
+def _record_decode_threads(monkeypatch):
+    threads = []
+    real = zarr_io._decode_batch
+
+    def recording(batch, placements):
+        threads.append(threading.get_ident())
+        return real(batch, placements)
+
+    monkeypatch.setattr(zarr_io, "_decode_batch", recording)
+    return threads
+
+
+def test_read_into_decodes_a_read_of_many_ranges_on_the_pool(
+    group_store, monkeypatch
+):
+    _, array = group_store
+    threads = _record_decode_threads(monkeypatch)
+    read = block_read(array, 0, CHANNEL_ROWS, 0, CHANNELS)
+    read_into([read], 4)
+    assert len(threads) > 1
+    assert threading.get_ident() not in threads
+    for out, expected in zip(
+        read.outs, expected_outs(array, read), strict=True
+    ):
+        assert_same(out, expected)
+
+
+def test_read_into_with_one_worker_decodes_on_the_calling_thread(
+    group_store, monkeypatch
+):
+    _, array = group_store
+    threads = _record_decode_threads(monkeypatch)
+    read_into([block_read(array, 0, CHANNEL_ROWS, 0, CHANNELS)], 1)
+    assert threads
+    assert set(threads) == {threading.get_ident()}
+
+
+def test_read_rows_of_one_range_decodes_on_the_calling_thread(
+    tmp_path, monkeypatch
+):
+    array = filled_array(tmp_path, 1000)
+    threads = _record_decode_threads(monkeypatch)
+    read_rows(array, 10, 20)
+    assert set(threads) == {threading.get_ident()}

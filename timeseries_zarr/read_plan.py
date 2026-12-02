@@ -4,13 +4,13 @@ The functions here take the index of a shard and name the ranges to fetch. They
 touch no store and import no zarr.
 """
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
 
-from timeseries_zarr.constants import RANGE_MAX_BYTES
+from timeseries_zarr.constants import RANGE_MAX_BYTES, READ_BATCH_BYTES
 from timeseries_zarr.shard_read import ShardIndex, present_mask
 
 _UINT64_LIMIT = 2**64 - 1
@@ -163,6 +163,38 @@ def nearest_shards(
         high += 1
         low -= 1
     return taken
+
+
+def batch_ranges(
+    spans: Sequence[int], workers: int, max_bytes: int = READ_BATCH_BYTES
+) -> list[list[int]]:
+    """Group ranges into decode tasks and return the positions of each task.
+
+    A task holds at most max_bytes of ranges, except that one range above
+    max_bytes is a task alone. With several workers, a task also holds at most
+    ceil(ranges / (2 * workers)) ranges, so every worker has about two tasks.
+
+    Args:
+        spans: The bytes of each range, in order.
+        workers: The number of workers that run the tasks.
+        max_bytes: The most bytes of one task.
+    """
+    if not spans:
+        return []
+    per_task = (
+        len(spans) if workers <= 1 else max(1, -(-len(spans) // (2 * workers)))
+    )
+    tasks: list[list[int]] = [[]]
+    size = 0
+    for position, span in enumerate(spans):
+        if tasks[-1] and (
+            len(tasks[-1]) >= per_task or size + span > max_bytes
+        ):
+            tasks.append([])
+            size = 0
+        tasks[-1].append(position)
+        size += span
+    return tasks
 
 
 def _merge(

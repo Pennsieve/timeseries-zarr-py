@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from timeseries_zarr.read_plan import nearest_shards, plan_shard
+from timeseries_zarr.read_plan import batch_ranges, nearest_shards, plan_shard
 
 MISSING = 2**64 - 1
 
@@ -199,3 +199,38 @@ def test_nearest_shards_surround_every_wanted_shard():
 def test_nearest_shards_return_nothing_for_no_budget_or_no_request():
     assert nearest_shards({5}, 20, 0, never) == []
     assert nearest_shards(set(), 20, 3, never) == []
+
+
+def test_batch_ranges_of_no_range_is_no_task():
+    assert batch_ranges([], 4) == []
+
+
+def test_batch_ranges_gives_every_range_a_task_when_there_are_few():
+    assert batch_ranges([10, 10, 10], 4, 100) == [[0], [1], [2]]
+
+
+def test_batch_ranges_gives_a_worker_about_two_tasks():
+    tasks = batch_ranges([1] * 40, 4, 100)
+    assert len(tasks) == 8
+    assert {len(task) for task in tasks} == {5}
+
+
+def test_batch_ranges_cut_a_task_at_the_byte_limit():
+    tasks = batch_ranges([40, 40, 40, 40], 1, 100)
+    assert tasks == [[0, 1], [2, 3]]
+
+
+def test_batch_ranges_keep_one_range_above_the_limit_alone():
+    assert batch_ranges([500, 10, 10], 1, 100) == [[0], [1, 2]]
+
+
+def test_batch_ranges_with_one_worker_hold_as_many_as_the_bytes_allow():
+    assert batch_ranges([1] * 50, 1, 1000) == [list(range(50))]
+
+
+def test_batch_ranges_cover_every_range_once_in_order():
+    spans = [7, 300, 5, 5, 90, 90, 90, 1, 2, 3]
+    tasks = batch_ranges(spans, 3, 100)
+    assert [position for task in tasks for position in task] == list(
+        range(len(spans))
+    )

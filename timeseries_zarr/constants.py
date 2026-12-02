@@ -105,6 +105,12 @@ A read that fetches a cold shard index also fetches the indexes of the nearest
 shards of the same array that the cache lacks, up to this many bytes.
 """
 
+READ_BATCH_BYTES: Final = 4 * 2**20
+"""Most bytes of ranges that one decode task of the reader fetches together."""
+
+READ_WORKERS: Final = 32
+"""Threads of the pool that fetches and decodes the ranges of a read."""
+
 MIN_DECIMATION_FACTOR: Final = 2
 """Smallest ratio of the bin widths of consecutive levels."""
 
