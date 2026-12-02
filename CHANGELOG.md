@@ -97,4 +97,8 @@ read returns. `Bundle.stack` and `stack_channels` read each run of consecutive
 columns of a group as one block, and take `max_workers`, the tasks in flight.
 
 `open_bundle` reads the root metadata and `recording.json` in one request and
-no longer opens each array.
+no longer opens each array. It parses the metadata of a continuous group from
+the root `zarr.json` without zarr, and builds the zarr array of a continuous
+channel on its first read. `Level` objects of a channel build on first access.
+`Bundle.root` holds every node, and its first access parses the continuous
+groups through zarr.

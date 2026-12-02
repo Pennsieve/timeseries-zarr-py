@@ -203,7 +203,11 @@ A converter calls `write_bundle` with its sources, a `WriteOpts`, and an optiona
 `read_bundle.py` opens a bundle. `open_bundle` opens the root group through
 `zarr_io.py`, which fetches the root `zarr.json` and `recording.json` in one
 store call and never calls `zarr.open_group`. `parse_bundle` builds every
-channel record from the consolidated metadata in the root `zarr.json`.
+channel record from the consolidated metadata in the root `zarr.json`. A
+continuous group parses from the JSON of that metadata, and an `ArrayHandle`
+in `zarr_io.py` holds each of its arrays. A handle reports the shape and dtype
+from the JSON and builds the zarr array on first use. `Bundle.root` builds a
+root group that holds the continuous nodes on its first access.
 `read_recording.py` parses `recording.json` into a `Recording`.
 
 `read_continuous.py` and `read_event.py` each parse one kind of channel group

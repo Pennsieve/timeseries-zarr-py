@@ -40,7 +40,7 @@ from timeseries_zarr.windows import (
     integer_argument,
     window_bounds,
 )
-from timeseries_zarr.zarr_io import BlockRead, ZarrArray, read_into
+from timeseries_zarr.zarr_io import ArrayLike, BlockRead, read_into
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -273,7 +273,7 @@ def _check_max_workers(max_workers: SupportsIndex) -> int:
     return count
 
 
-type _Request = tuple[ZarrArray, int, int, int, int]
+type _Request = tuple[ArrayLike, int, int, int, int]
 
 
 def _plan_reads(
@@ -295,7 +295,7 @@ def _plan_reads(
     for position, plan in enumerate(plans):
         column = plan.array.column
         assert column is not None
-        key = (id(plan.array.array), plan.first, plan.stop)
+        key = (id(plan.array.source), plan.first, plan.stop)
         blocks.setdefault(key, []).append((column, position))
     for members in blocks.values():
         runs: list[list[tuple[int, int]]] = []
@@ -311,7 +311,7 @@ def _plan_reads(
                 sources[position] = (len(requests), column - first_column)
             requests.append(
                 (
-                    head.array.array,
+                    head.array.source,
                     head.first,
                     head.stop,
                     first_column,

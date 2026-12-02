@@ -4,7 +4,7 @@ import itertools
 import os
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC
 from pathlib import Path
 from types import MappingProxyType, TracebackType
@@ -14,7 +14,7 @@ import numpy as np
 import numpy.typing as npt
 
 from timeseries_zarr.attrs import parse_channel_kind, parse_version, tsz_fields
-from timeseries_zarr.constants import CHANNEL_KINDS
+from timeseries_zarr.constants import CHANNEL_KINDS, TSZ_KEY
 from timeseries_zarr.read_continuous import (
     ContinuousChannel,
     parse_continuous_group,
@@ -29,13 +29,16 @@ from timeseries_zarr.windows import (
     window_bounds,
 )
 from timeseries_zarr.zarr_io import (
+    ArrayHandle,
     BundleLocation,
     ZarrArray,
     ZarrGroup,
     close_store,
+    consolidated_documents,
     descendants,
-    open_root_with_object,
+    open_detached_root,
     read_store_bytes,
+    split_documents,
     store_location,
 )
 
@@ -164,7 +167,8 @@ class Bundle:
     """A bundle opened for reading.
 
     Attributes:
-        root: The root group of the store.
+        root: The root group of the store. The first access of a bundle
+            that holds continuous channels parses their nodes through zarr.
         version: The tsz.version of the root group.
         recording: The parsed recording.json, or None when the bundle has
             none.
@@ -172,10 +176,21 @@ class Bundle:
             kind is unknown is absent.
     """
 
-    root: ZarrGroup
+    _group: ZarrGroup
     version: str
     recording: Recording | None
     channels: Mapping[int, Channel]
+    _complete: Callable[[], ZarrGroup] | None = None
+    _kept: list[ZarrGroup] = field(default_factory=list)
+
+    @property
+    def root(self) -> ZarrGroup:
+        """The root group of the store, with every node of the bundle."""
+        if self._complete is None:
+            return self._group
+        if not self._kept:
+            self._kept.append(self._complete())
+        return self._kept[0]
 
     @property
     def continuous(self) -> dict[int, ContinuousChannel]:
@@ -205,7 +220,7 @@ class Bundle:
         holds. Any other store, such as a MemoryStore, gives zarr's own
         string, which need not reopen.
         """
-        return store_location(self.root)
+        return store_location(self._group)
 
     def channel(self, name_or_id: str) -> Channel:
         """Return the channel whose name, or else whose id, is name_or_id.
@@ -373,7 +388,7 @@ class Bundle:
 
     def close(self) -> None:
         """Close the store that holds the bundle. A second call does nothing."""
-        close_store(self.root)
+        close_store(self._group)
 
     def __enter__(self) -> Self:
         """Return the bundle."""
@@ -416,6 +431,72 @@ def _by_top_name[T](nodes: Mapping[str, T]) -> dict[str, dict[str, T]]:
     return grouped
 
 
+def _is_continuous_group(name: str, document: Mapping[str, Any]) -> bool:
+    """Whether a top-level node is a continuous channel group.
+
+    Args:
+        name: The name of the node.
+        document: The metadata document of the node.
+    """
+    if canonical_number(name) is None or document.get("node_type") != "group":
+        return False
+    attributes = document.get("attributes")
+    fields = (
+        attributes.get(TSZ_KEY) if isinstance(attributes, Mapping) else None
+    )
+    return isinstance(fields, Mapping) and fields.get("kind") == "continuous"
+
+
+@dataclass(frozen=True, slots=True)
+class _DetachedGroup:
+    """A continuous channel group that zarr did not parse.
+
+    Attributes:
+        attributes: The attributes of the group.
+        groups: The attributes of each group below it, by relative path.
+        arrays: The arrays below it, by relative path.
+    """
+
+    attributes: Mapping[str, object]
+    groups: dict[str, Mapping[str, object]]
+    arrays: dict[str, ArrayHandle]
+
+
+def _detached_groups(
+    root: ZarrGroup, detached: Mapping[str, Mapping[str, Any]]
+) -> dict[str, _DetachedGroup]:
+    """Return the continuous groups that the documents of detached describe.
+
+    Raises:
+        ValueError: If a document is not a JSON object, or a node below a group
+            is neither a group nor a Zarr v3 array.
+    """
+    found: dict[str, _DetachedGroup] = {}
+    for path, document in detached.items():
+        if not isinstance(document, Mapping):
+            raise ValueError(f"{path}: metadata must be a JSON object")
+        if "/" not in path:
+            found[path] = _DetachedGroup(
+                document.get("attributes") or {}, {}, {}
+            )
+    for path, document in detached.items():
+        top, separator, below = path.partition("/")
+        if not separator:
+            continue
+        node_type = document.get("node_type")
+        if node_type == "group":
+            found[top].groups[below] = document.get("attributes") or {}
+        elif node_type == "array":
+            found[top].arrays[below] = ArrayHandle(
+                root.store_path, path, document
+            )
+        else:
+            raise ValueError(
+                f"{path}: node_type must be group or array, got {node_type!r}"
+            )
+    return found
+
+
 def _parse_channels(
     index: int,
     attributes: Mapping[str, object],
@@ -423,11 +504,10 @@ def _parse_channels(
     arrays: Mapping[str, ZarrArray],
     channel_count: int | None = None,
 ) -> list[Channel]:
-    """Return the channels of channel group index.
+    """Return the channels of channel group index, which is not continuous.
 
-    A continuous group holds one channel for each entry of tsz.channels, and
-    any other known kind holds one channel. An unknown kind gives no channel
-    and issues a UserWarning.
+    An event group holds one channel. An unknown kind gives no channel and
+    issues a UserWarning.
 
     Args:
         index: The name of the channel group.
@@ -442,8 +522,6 @@ def _parse_channels(
     """
     where = f"channel {index}"
     kind = parse_channel_kind(attributes, where)
-    if kind == "continuous":
-        return list(parse_continuous_group(index, attributes, groups, arrays))
     if kind == "event":
         return [
             parse_event_channel(
@@ -497,21 +575,39 @@ def parse_bundle(root: ZarrGroup) -> Bundle:
             recording.json does not parse, or when a channel group starts
             inside the channels of the group before it.
     """
-    return _parse_bundle(root, lambda: read_store_bytes(root, RECORDING_FILE))
+    _, detached = split_documents(
+        consolidated_documents(root), _is_continuous_group
+    )
+    return _parse_bundle(
+        root, detached, lambda: read_store_bytes(root, RECORDING_FILE)
+    )
 
 
 def _parse_bundle(
-    root: ZarrGroup, read_recording: Callable[[], bytes | None]
+    root: ZarrGroup,
+    detached: Mapping[str, Mapping[str, Any]],
+    read_recording: Callable[[], bytes | None],
+    complete: Callable[[], ZarrGroup] | None = None,
 ) -> Bundle:
-    """Return the bundle that root holds, reading recording.json last."""
+    """Return the bundle that root holds, reading recording.json last.
+
+    Args:
+        root: An open root group.
+        detached: The documents of the continuous groups that root leaves
+            out, or that zarr parsed and this call ignores.
+        read_recording: Returns the bytes of recording.json, or None.
+        complete: Returns a root group that holds every node, or None when
+            root already does.
+    """
     version = parse_version(dict(root.attrs))
     groups, arrays = descendants(root)
+    continuous = _detached_groups(root, detached)
     groups_below = _by_top_name(groups)
     arrays_below = _by_top_name(arrays)
     # A nested path holds a slash, so canonical_number reads no number in it.
     numbered = sorted(
         (number, name)
-        for name in groups
+        for name in groups.keys() | continuous.keys()
         if (number := canonical_number(name)) is not None
     )
     # An event channel checks its channels column against the channel count,
@@ -519,32 +615,32 @@ def _parse_bundle(
     channels: dict[int, Channel] = {}
     spans: list[tuple[int, int]] = []
     for index, name in numbered:
-        attributes = dict(groups[name].attrs)
-        width = 1
-        if parse_channel_kind(attributes, f"channel {index}") == "continuous":
-            parsed = _parse_channels(
-                index,
-                attributes,
-                groups_below.get(name, {}),
-                arrays_below.get(name, {}),
+        if name in continuous:
+            group = continuous[name]
+            parsed = list(
+                parse_continuous_group(
+                    index, group.attributes, group.groups, group.arrays
+                )
             )
-            width = len(parsed)
             channels.update((channel.index, channel) for channel in parsed)
-        spans.append((index, width))
+            spans.append((index, len(parsed)))
+            continue
+        parse_channel_kind(dict(groups[name].attrs), f"channel {index}")
+        spans.append((index, 1))
     _check_spans(spans)
     # The channel indices of a conforming bundle are 0 through C - 1.
     channel_count = max((name + width for name, width in spans), default=0)
     for index, name in numbered:
-        attributes = dict(groups[name].attrs)
-        if parse_channel_kind(attributes, f"channel {index}") != "continuous":
-            parsed = _parse_channels(
-                index,
-                attributes,
-                groups_below.get(name, {}),
-                arrays_below.get(name, {}),
-                channel_count,
-            )
-            channels.update((channel.index, channel) for channel in parsed)
+        if name in continuous:
+            continue
+        found = _parse_channels(
+            index,
+            dict(groups[name].attrs),
+            groups_below.get(name, {}),
+            arrays_below.get(name, {}),
+            channel_count,
+        )
+        channels.update((channel.index, channel) for channel in found)
     data = read_recording()
     try:
         text = None if data is None else data.decode("utf-8")
@@ -553,7 +649,8 @@ def _parse_bundle(
             f"{RECORDING_FILE} is not valid UTF-8 at byte {error.start}"
         ) from error
     return Bundle(
-        root=root,
+        _group=root,
+        _complete=complete,
         version=version,
         recording=None if text is None else parse_recording_text(text),
         channels=MappingProxyType(dict(sorted(channels.items()))),
@@ -586,7 +683,9 @@ def open_bundle(
             is not a remote URL.
         ImportError: A remote URL needs fsspec and fsspec is not installed.
     """
-    root, recording = open_root_with_object(
-        location, storage_options, RECORDING_FILE
+    opened = open_detached_root(
+        location, storage_options, RECORDING_FILE, _is_continuous_group
     )
-    return _parse_bundle(root, lambda: recording)
+    return _parse_bundle(
+        opened.root, opened.detached, lambda: opened.extra, opened.complete
+    )

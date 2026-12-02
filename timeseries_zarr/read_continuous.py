@@ -66,11 +66,12 @@ from timeseries_zarr.windows import (
     window_bounds,
 )
 from timeseries_zarr.zarr_io import (
+    ArrayLike,
     ChannelArray,
     RowsFetch,
     ZarrArray,
-    ZarrGroup,
     read_rows,
+    zarr_array,
 )
 
 if TYPE_CHECKING:
@@ -316,7 +317,7 @@ class ContinuousChannel:
     provenance: Mapping[str, object] | None
     raw: ChannelArray
     levels: Mapping[int, Level]
-    runs_array: ZarrArray | None = None
+    _runs_source: ArrayLike | None = None
     _runs_cache: list[npt.NDArray[np.int64]] = field(
         default_factory=list, repr=False, compare=False
     )
@@ -337,6 +338,13 @@ class ContinuousChannel:
         return sample_period_us(self.rate_hz)
 
     @property
+    def runs_array(self) -> ZarrArray | None:
+        """The zarr array of runs of the group, or None without one."""
+        if self._runs_source is None:
+            return None
+        return zarr_array(self._runs_source)
+
+    @property
     def runs(self) -> npt.NDArray[np.int64] | None:
         """The runs table, or None when the channel has no runs array.
 
@@ -349,10 +357,10 @@ class ContinuousChannel:
             ValueError: If a row breaks a rule of the spec. The message names
                 the channel and the row.
         """
-        if self.runs_array is None:
+        if self._runs_source is None:
             return None
         if not self._runs_cache:
-            table = np.asarray(self.runs_array[:], dtype=np.int64)
+            table = np.asarray(self._runs_source[:], dtype=np.int64)
             check_runs_table(
                 f"channel {self.index}",
                 table,
@@ -828,7 +836,7 @@ def _gap_us(gap_us: SupportsIndex) -> int:
     return gap
 
 
-def _reject_rank_1_raw(where: str, arrays: Mapping[str, ZarrArray]) -> None:
+def _reject_rank_1_raw(where: str, arrays: Mapping[str, ArrayLike]) -> None:
     """Raise ValueError if the raw array has one axis.
 
     A bundle written before continuous groups stores a rank-1 raw and has no
@@ -845,8 +853,8 @@ def _reject_rank_1_raw(where: str, arrays: Mapping[str, ZarrArray]) -> None:
 
 
 def _parse_raw(
-    where: str, arrays: Mapping[str, ZarrArray], channels: int
-) -> ZarrArray:
+    where: str, arrays: Mapping[str, ArrayLike], channels: int
+) -> ArrayLike:
     """Return the raw array of a continuous group.
 
     Args:
@@ -874,8 +882,8 @@ def _parse_raw(
 
 
 def _parse_runs(
-    where: str, arrays: Mapping[str, ZarrArray]
-) -> ZarrArray | None:
+    where: str, arrays: Mapping[str, ArrayLike]
+) -> ArrayLike | None:
     """Return the runs array of a channel, or None when it has none.
 
     Raises:
@@ -896,13 +904,13 @@ def _parse_runs(
 
 def _parse_member(
     where: str,
-    arrays: Mapping[str, ZarrArray],
+    arrays: Mapping[str, ArrayLike],
     number: int,
     name: str,
     shape: tuple[int, ...],
     *,
     integer: bool = False,
-) -> ZarrArray | None:
+) -> ArrayLike | None:
     """Return member name of level number, or None when the level lacks it.
 
     Raises:
@@ -943,15 +951,15 @@ class _LevelArrays:
     number: int
     period_us: float
     samples_per_bin: int
-    minmax: ZarrArray
-    mean: ZarrArray | None
-    var: ZarrArray | None
-    count: ZarrArray | None
+    minmax: ArrayLike
+    mean: ArrayLike | None
+    var: ArrayLike | None
+    count: ArrayLike | None
 
     def for_column(self, column: int) -> Level:
         """Return the level of the channel at column."""
 
-        def pick(array: ZarrArray | None) -> ChannelArray | None:
+        def pick(array: ArrayLike | None) -> ChannelArray | None:
             return None if array is None else ChannelArray(array, column)
 
         return Level(
@@ -968,8 +976,8 @@ class _LevelArrays:
 def _parse_level(
     where: str,
     number: int,
-    group: ZarrGroup,
-    arrays: Mapping[str, ZarrArray],
+    attributes: Mapping[str, object],
+    arrays: Mapping[str, ArrayLike],
     rate_hz: float,
     num_samples: int,
     previous: _LevelArrays | None,
@@ -980,7 +988,7 @@ def _parse_level(
     Args:
         where: The location of the channel group.
         number: The level number.
-        group: The level group.
+        attributes: The attributes of the level group.
         arrays: The arrays below the channel group.
         rate_hz: The sample rate of the channel group.
         num_samples: The length of raw.
@@ -994,7 +1002,7 @@ def _parse_level(
             shape or dtype kind.
     """
     where = f"{where} level {number}"
-    period_us = parse_level_attrs(group.attrs, where)
+    period_us = parse_level_attrs(attributes, where)
     width = period_us * rate_hz / MICROSECONDS_PER_SECOND
     samples_per_bin = nearest_integer(width) if math.isfinite(width) else 0
     expected_us = samples_per_bin * MICROSECONDS_PER_SECOND / rate_hz
@@ -1044,8 +1052,8 @@ def _parse_level(
 
 def _level_numbers(
     where: str,
-    groups: Mapping[str, ZarrGroup],
-    arrays: Mapping[str, ZarrArray],
+    groups: Mapping[str, Mapping[str, object]],
+    arrays: Mapping[str, ArrayLike],
 ) -> list[int]:
     """Return the level numbers of a channel in level order.
 
@@ -1060,8 +1068,8 @@ def _level_numbers(
 def _parse_levels(
     where: str,
     numbers: list[int],
-    groups: Mapping[str, ZarrGroup],
-    arrays: Mapping[str, ZarrArray],
+    groups: Mapping[str, Mapping[str, object]],
+    arrays: Mapping[str, ArrayLike],
     rate_hz: float,
     num_samples: int,
     channels: int,
@@ -1132,8 +1140,8 @@ class _ColumnLevels(Mapping[int, Level]):
 def parse_continuous_group(
     index: int,
     attributes: Mapping[str, object],
-    groups: Mapping[str, ZarrGroup],
-    arrays: Mapping[str, ZarrArray],
+    groups: Mapping[str, Mapping[str, object]],
+    arrays: Mapping[str, ArrayLike],
 ) -> list[ContinuousChannel]:
     """Return the channels of the continuous group that has name index.
 
@@ -1143,8 +1151,8 @@ def parse_continuous_group(
     Args:
         index: The name of the group, which is the index of its first channel.
         attributes: The attributes of the group.
-        groups: The descendant groups, keyed by the path below the group,
-            such as 1.
+        groups: The attributes of the descendant groups, keyed by the path
+            below the group, such as 1.
         arrays: The descendant arrays, keyed by the path below the group,
             such as 1/minmax.
 
@@ -1166,7 +1174,7 @@ def parse_continuous_group(
     levels = _parse_levels(
         where, numbers, groups, arrays, fields.rate_hz, raw.shape[0], width
     )
-    runs_array = _parse_runs(where, arrays)
+    runs_source = _parse_runs(where, arrays)
     shared_cache: list[npt.NDArray[np.int64]] = []
     return [
         ContinuousChannel(
@@ -1181,7 +1189,7 @@ def parse_continuous_group(
             provenance=channel.provenance,
             raw=ChannelArray(raw, column),
             levels=_ColumnLevels(levels, column),
-            runs_array=runs_array,
+            _runs_source=runs_source,
             _runs_cache=shared_cache,
         )
         for column, channel in enumerate(fields.channels)

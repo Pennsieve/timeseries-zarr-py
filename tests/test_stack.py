@@ -288,7 +288,8 @@ def _hand_channel(index, widths):
     """Return a 512 Hz channel whose levels fold widths samples per bin."""
     channel = _hand_build(_hand_nodes(widths=widths))["0"]
     groups, arrays = descendants(channel)
-    (parsed,) = parse_continuous_group(index, channel.attrs, groups, arrays)
+    attributes = {path: dict(group.attrs) for path, group in groups.items()}
+    (parsed,) = parse_continuous_group(index, channel.attrs, attributes, arrays)
     return parsed
 
 

@@ -72,6 +72,11 @@ def _below(nodes, prefix):
     }
 
 
+def _attributes_of(groups):
+    """Return the attributes of each group, as parse_continuous_group takes."""
+    return {path: dict(group.attrs) for path, group in groups.items()}
+
+
 def _channel(location, key):
     """Return channel index of a bundle, parsed from descendants of its root."""
     root = open_root(location)
@@ -79,7 +84,10 @@ def _channel(location, key):
     prefix = f"{key}/"
     attributes = groups[str(key)].attrs
     (channel,) = parse_continuous_group(
-        key, attributes, _below(groups, prefix), _below(arrays, prefix)
+        key,
+        attributes,
+        _attributes_of(_below(groups, prefix)),
+        _below(arrays, prefix),
     )
     return channel
 
@@ -140,7 +148,9 @@ def _hand_parse(nodes, attributes=None):
     """Write nodes under group 0 of a MemoryStore and parse its channel."""
     channel = _hand_build(nodes, attributes)["0"]
     groups, arrays = descendants(channel)
-    (parsed,) = parse_continuous_group(0, channel.attrs, groups, arrays)
+    (parsed,) = parse_continuous_group(
+        0, channel.attrs, _attributes_of(groups), arrays
+    )
     return parsed
 
 
@@ -1647,7 +1657,7 @@ def _group_nodes(location, name):
     prefix = f"{name}/"
     return (
         groups[name].attrs,
-        _below(groups, prefix),
+        _attributes_of(_below(groups, prefix)),
         _below(arrays, prefix),
     )
 

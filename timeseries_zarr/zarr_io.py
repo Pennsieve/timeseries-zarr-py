@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import Any, Final, NamedTuple, cast
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
@@ -68,9 +68,10 @@ from timeseries_zarr.store_read import Fetched, ObjectRequest, get_objects
 # Handle types the other modules use to name what they pass and get.
 type ZarrGroup = Group
 type ZarrArray = Array[Any]
+type ArrayLike = ZarrArray | ArrayHandle
 type RowsRequest = (
-    tuple[ZarrArray | ChannelArray, int, int]
-    | tuple[ZarrArray, int, int, int, int]
+    tuple[ArrayLike | ChannelArray, int, int]
+    | tuple[ArrayLike, int, int, int, int]
 )
 type BundleLocation = str | Path | Store | StorePath
 type NodeMetadata = GroupMetadata | ArrayV3Metadata
@@ -78,12 +79,112 @@ type NodeMetadata = GroupMetadata | ArrayV3Metadata
 _LOCAL_HOSTS = ("", "localhost")
 _LOCAL_PROTOCOLS = frozenset({"file", "local"})
 _FSSPEC = "fsspec"
+_ZARR_FORMAT: Final = 3
 _REMOTE_EXTRA = "remote"
 _INDEX_ENTRY_BYTES = 16
 _INDEX_CHECKSUM_BYTES = 4
 _LAYOUT_ATTRIBUTE = "_tsz_read_layout"
 _UNSET = object()
+_BUILD_LOCK = threading.Lock()
 _SHARD_INDEXES = ShardIndexCache(SHARD_INDEX_CACHE_BYTES)
+
+
+class ArrayHandle:
+    """A v3 array of an open bundle that builds its zarr object on first use.
+
+    The handle takes its shape and dtype from the metadata document, so a
+    bundle with many arrays opens without parsing each document through zarr.
+    A reader calls zarr_array to get the zarr array.
+
+    Attributes:
+        path: The path of the array in its store.
+        shape: The length of each axis.
+        dtype: The element type.
+    """
+
+    __slots__ = ("_array", "_document", "_store_path", "dtype", "path", "shape")
+
+    def __init__(
+        self, store_path: StorePath, path: str, document: Mapping[str, Any]
+    ) -> None:
+        """Wrap the metadata document of the array at path below store_path.
+
+        Args:
+            store_path: The StorePath of the root group of the bundle.
+            path: The path of the array below the root group.
+            document: The zarr.json document of the array.
+
+        Raises:
+            ValueError: If the document is not a Zarr v3 array. A document
+                that holds an unparsed shape or data type raises the error
+                of zarr.
+        """
+        if document.get("zarr_format") != _ZARR_FORMAT or (
+            document.get("node_type") != "array"
+        ):
+            raise ValueError(
+                f"{path} must be a Zarr v3 array document, got zarr_format "
+                f"{document.get('zarr_format')!r} and node_type "
+                f"{document.get('node_type')!r}"
+            )
+        self.path = path
+        self._store_path = store_path
+        self._document = document
+        self._array: ZarrArray | None = None
+        shape = document.get("shape")
+        if (
+            isinstance(shape, list)
+            and all(type(extent) is int and extent >= 0 for extent in shape)
+            and isinstance(document.get("data_type"), str)
+        ):
+            self.shape: tuple[int, ...] = tuple(shape)
+            self.dtype: np.dtype[Any] = parse_data_type(
+                document["data_type"], zarr_format=_ZARR_FORMAT
+            ).to_native_dtype()
+        else:
+            # zarr reads any other document and names what is wrong.
+            array = self.zarr
+            self.shape = array.shape
+            self.dtype = np.dtype(array.dtype)
+
+    @property
+    def ndim(self) -> int:
+        """The number of axes."""
+        return len(self.shape)
+
+    @property
+    def zarr(self) -> ZarrArray:
+        """The zarr array, built on the first call and kept."""
+        array = self._array
+        if array is None:
+            with _BUILD_LOCK:
+                array = self._array
+                if array is None:
+                    metadata = ArrayV3Metadata.from_dict(dict(self._document))
+                    array = Array(
+                        AsyncArray(
+                            metadata=metadata,
+                            store_path=self._store_path / self.path,
+                        )
+                    )
+                    self._array = array
+        return array
+
+    def __getitem__(self, key: slice) -> npt.NDArray[Any]:
+        """Return the rows of the zarr array that key selects."""
+        return np.asarray(self.zarr[key])
+
+    def __repr__(self) -> str:
+        """Return the path, shape, and dtype."""
+        return (
+            f"ArrayHandle({self.path!r}, shape={self.shape}, "
+            f"dtype={self.dtype})"
+        )
+
+
+def zarr_array(array: ArrayLike) -> ZarrArray:
+    """Return the zarr array of array, which may be an ArrayHandle."""
+    return array.zarr if isinstance(array, ArrayHandle) else array
 
 
 @dataclass(frozen=True, slots=True)
@@ -623,7 +724,7 @@ def _chunk_codec(
     return codec
 
 
-def read_layout(array: Array[Any]) -> ReadLayout | None:
+def read_layout(array: ArrayLike) -> ReadLayout | None:
     """Return the layout that read_rows needs to decode array, or None.
 
     An array has a layout when it holds the chain that shard_layout writes and
@@ -639,6 +740,7 @@ def read_layout(array: Array[Any]) -> ReadLayout | None:
         The layout, or None when the array is anything else. The array then
         reads through zarr.
     """
+    array = zarr_array(array)
     cached = array.__dict__.get(_LAYOUT_ATTRIBUTE, _UNSET)
     if cached is _UNSET:
         cached = array.__dict__[_LAYOUT_ATTRIBUTE] = _compute_read_layout(array)
@@ -740,6 +842,26 @@ def open_root(
     return open_root_with_object(location, storage_options, None)[0]
 
 
+class OpenedRoot(NamedTuple):
+    """The result of open_detached_root.
+
+    Attributes:
+        root: The root group. Its consolidated metadata leaves out the
+            detached nodes.
+        detached: The metadata documents of the detached nodes, by path
+            below the root.
+        extra: The bytes of the object beside the root zarr.json, or None
+            when the object is absent or was not requested.
+        complete: Returns a root group that holds every node, which parses
+            the detached nodes.
+    """
+
+    root: Group
+    detached: dict[str, Mapping[str, Any]]
+    extra: bytes | None
+    complete: Callable[[], Group]
+
+
 def open_root_with_object(
     location: BundleLocation,
     storage_options: dict[str, Any] | None,
@@ -761,6 +883,40 @@ def open_root_with_object(
     Returns:
         The root group and the bytes of the object, or None when the object is
         absent or name is None.
+
+    Raises:
+        ValueError: As open_root does.
+        FileNotFoundError: As open_root does.
+        TypeError: As open_root does.
+        ImportError: As open_root does.
+        json.JSONDecodeError: If the root zarr.json is not JSON.
+    """
+    opened = open_detached_root(location, storage_options, name, None)
+    return opened.root, opened.extra
+
+
+def open_detached_root(
+    location: BundleLocation,
+    storage_options: dict[str, Any] | None,
+    name: str | None,
+    detach: Callable[[str, Mapping[str, Any]], bool] | None,
+) -> OpenedRoot:
+    """Open the root group of a bundle without parsing some of its nodes.
+
+    The call is open_root_with_object, except that the nodes below a top-level
+    group that detach selects stay out of the root group. zarr parses every
+    node of the consolidated metadata of a group, and a bundle with many
+    arrays spends most of its open on that parse.
+
+    Args:
+        location: A local path, a file URL, an fsspec URL, a zarr Store, or a
+            StorePath.
+        storage_options: Options for fsspec, valid only with a remote URL.
+        name: The name of an object beside the root zarr.json, or None to
+            fetch no object.
+        detach: Called with the name and the metadata document of each
+            top-level group. A true result detaches the group and every
+            node below it. None detaches nothing.
 
     Raises:
         ValueError: As open_root does.
@@ -795,7 +951,22 @@ def open_root_with_object(
             f"No group found in store {store_path.store!r} at path "
             f"{store_path.path!r}"
         )
-    root = Group(AsyncGroup.from_dict(store_path, _json_object(metadata)))
+    document = _json_object(metadata)
+    whole = document
+    detached: dict[str, Mapping[str, Any]] = {}
+    consolidated = document.get("consolidated_metadata")
+    if (
+        detach is not None
+        and isinstance(consolidated, dict)
+        and consolidated.get("kind") == "inline"
+        and isinstance(consolidated.get("metadata"), dict)
+    ):
+        kept, detached = split_documents(consolidated["metadata"], detach)
+        document = {
+            **document,
+            "consolidated_metadata": {**consolidated, "metadata": kept},
+        }
+    root = Group(AsyncGroup.from_dict(store_path, document))
     if root.metadata.consolidated_metadata is None:
         # zarr's own string for a store or a StorePath can be its repr.
         shown = (
@@ -808,7 +979,59 @@ def open_root_with_object(
             "carries it in its root zarr.json"
         )
     extra = found[1] if name is not None else None
-    return root, None if extra is None else extra.tobytes()
+
+    def complete() -> Group:
+        return Group(AsyncGroup.from_dict(store_path, dict(whole)))
+
+    return OpenedRoot(
+        root,
+        detached,
+        None if extra is None else extra.tobytes(),
+        complete if detached else (lambda: root),
+    )
+
+
+def split_documents(
+    documents: Mapping[str, Mapping[str, Any]],
+    detach: Callable[[str, Mapping[str, Any]], bool],
+) -> tuple[dict[str, Mapping[str, Any]], dict[str, Mapping[str, Any]]]:
+    """Split consolidated metadata documents by top-level group.
+
+    Args:
+        documents: The documents of the nodes below a group, by path.
+        detach: Called with the name and the document of each node that has
+            no slash in its path.
+
+    Returns:
+        The documents to keep and the documents of the nodes that sit at or
+        below a top-level node that detach selected.
+    """
+    taken = {
+        path
+        for path, document in documents.items()
+        if "/" not in path
+        and isinstance(document, Mapping)
+        and detach(path, document)
+    }
+    kept: dict[str, Mapping[str, Any]] = {}
+    detached: dict[str, Mapping[str, Any]] = {}
+    for path, document in documents.items():
+        top = path.partition("/")[0]
+        (detached if top in taken else kept)[path] = document
+    return kept, detached
+
+
+def consolidated_documents(root: Group) -> dict[str, Mapping[str, Any]]:
+    """Return the metadata documents of the nodes below root, by path.
+
+    Under consolidated metadata the call reads nothing from the store. A root
+    without consolidated metadata has no documents.
+    """
+    consolidated = root.metadata.consolidated_metadata
+    if consolidated is None:
+        return {}
+    documents = consolidated.to_dict()["metadata"]
+    return cast("dict[str, Mapping[str, Any]]", documents)
 
 
 def _unwrapped(value: Fetched) -> npt.NDArray[np.uint8] | None:
@@ -989,12 +1212,13 @@ class ChannelArray:
     and a (rows, channels, 2) array gives (rows, 2).
 
     Attributes:
-        array: The array that holds the channel.
+        source: The array that holds the channel, which may be an
+            ArrayHandle.
         column: The index of the channel along axis 1. None for a rank-1
             array, which holds one channel and has no channel axis.
     """
 
-    array: ZarrArray
+    source: ArrayLike
     column: int | None = None
 
     def __post_init__(self) -> None:
@@ -1004,29 +1228,34 @@ class ChannelArray:
             ValueError: If a rank-1 array has a column, or if another array has
                 no column or a column outside its channel axis.
         """
-        shape = self.array.shape
+        shape = self.source.shape
         if len(shape) == 1:
             if self.column is not None:
                 raise ValueError(
-                    f"{self.array.path} has shape {shape} and no channel "
+                    f"{self.source.path} has shape {shape} and no channel "
                     f"axis, got column {self.column}"
                 )
         elif self.column is None or not 0 <= self.column < shape[1]:
             raise ValueError(
-                f"{self.array.path} has shape {shape}; column {self.column} "
+                f"{self.source.path} has shape {shape}; column {self.column} "
                 "is not an index along axis 1"
             )
 
     @property
+    def array(self) -> ZarrArray:
+        """The zarr array that holds the channel."""
+        return zarr_array(self.source)
+
+    @property
     def shape(self) -> tuple[int, ...]:
         """The rows, then the axes after the channel axis."""
-        shape = self.array.shape
+        shape = self.source.shape
         return shape if self.column is None else (shape[0], *shape[2:])
 
     @property
     def dtype(self) -> np.dtype[Any]:
         """The element type."""
-        return np.dtype(self.array.dtype)
+        return np.dtype(self.source.dtype)
 
     @property
     def ndim(self) -> int:
@@ -1036,7 +1265,7 @@ class ChannelArray:
     @property
     def path(self) -> str:
         """The path of the array in its store."""
-        return self.array.path
+        return self.source.path
 
     def __getitem__(self, key: int | slice) -> npt.NDArray[Any]:
         """Return one row or a slice of rows of the channel.
@@ -1097,7 +1326,7 @@ class RowsFetch:
 
 
 def read_rows(
-    array: ZarrArray | ChannelArray,
+    array: ArrayLike | ChannelArray,
     start: int,
     stop: int,
     fetch: RowsFetch | None = None,
@@ -1132,7 +1361,7 @@ def read_rows(
 
 
 def read_columns(
-    array: ZarrArray,
+    array: ArrayLike,
     start: int,
     stop: int,
     first_column: int,
@@ -1160,7 +1389,9 @@ def read_columns(
             corrupt. The message names the array and the shard.
     """
     _check_column_range(first_column, stop_column)
-    return _read(array, start, stop, (first_column, stop_column), fetch)
+    return _read(
+        zarr_array(array), start, stop, (first_column, stop_column), fetch
+    )
 
 
 def fetch_rows(
@@ -1224,7 +1455,7 @@ def _unpack(
     match request:
         case (array, start, stop, first, last):
             _check_column_range(first, last)
-            return array, start, stop, (first, last)
+            return zarr_array(array), start, stop, (first, last)
         case (target, start, stop):
             array, columns = _target(target)
             return array, start, stop, columns
@@ -1236,11 +1467,11 @@ def _unpack(
 
 
 def _target(
-    array: ZarrArray | ChannelArray,
+    array: ArrayLike | ChannelArray,
 ) -> tuple[ZarrArray, tuple[int, int] | None]:
     """Return the zarr array to read and the channels that hold the rows."""
     if not isinstance(array, ChannelArray):
-        return array, None
+        return zarr_array(array), None
     if array.column is None:
         return array.array, None
     return array.array, (array.column, array.column + 1)
@@ -1677,7 +1908,7 @@ class BlockRead:
             read the whole row.
     """
 
-    array: ZarrArray
+    array: ArrayLike
     start: int
     stop: int
     first_column: int
@@ -1804,8 +2035,9 @@ def _whole_row_destination(
 
 def _read_through_zarr(read: BlockRead) -> None:
     """Fill the outs of a request from zarr."""
+    array = zarr_array(read.array)
     block = np.asarray(
-        read.array[read.start : read.stop, read.first_column : read.stop_column]
+        array[read.start : read.stop, read.first_column : read.stop_column]
     )
     _check_outs(read, block.shape[1], block.shape[0])
     for number, out in enumerate(read.outs):

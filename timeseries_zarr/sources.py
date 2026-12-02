@@ -40,6 +40,7 @@ from timeseries_zarr.zarr_io import (
     fetch_rows,
     read_columns,
     read_rows,
+    zarr_array,
 )
 
 _EVENT_COLUMNS: tuple[EventColumn, ...] = get_args(EventColumn.__value__)
@@ -288,9 +289,9 @@ class BundleGroupSource:
         array for a group without a runs array.
         """
         first = self._channels[0]
-        array = first.raw.array
+        array = first.raw.source
         columns = _column_runs([channel.column for channel in self._channels])
-        rows = _block_rows(array, len(self._channels))
+        rows = _block_rows(zarr_array(array), len(self._channels))
         table = first.runs
         spans = (
             [(0, first.num_samples)]

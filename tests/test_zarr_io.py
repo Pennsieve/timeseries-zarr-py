@@ -22,6 +22,7 @@ from zarr.codecs import (
     ShardingCodec,
     ZstdCodec,
 )
+from zarr.core.metadata import ArrayV3Metadata
 from zarr.core.sync import sync
 from zarr.errors import ContainsGroupError, GroupNotFoundError
 from zarr.storage import (
@@ -48,6 +49,7 @@ from timeseries_zarr.shards import (
 from timeseries_zarr.types import WriteOpts
 from timeseries_zarr.zarr_io import (
     _SHARD_INDEXES,
+    ArrayHandle,
     BlockRead,
     ChannelArray,
     _local_location,
@@ -60,6 +62,7 @@ from timeseries_zarr.zarr_io import (
     descendants,
     fetch_rows,
     group_metadata,
+    open_detached_root,
     open_group,
     open_root,
     open_root_with_object,
@@ -71,9 +74,11 @@ from timeseries_zarr.zarr_io import (
     read_rows,
     read_store_text,
     shard_layout,
+    split_documents,
     store_location,
     time_shard_layout,
     write_region,
+    zarr_array,
 )
 
 
@@ -902,6 +907,156 @@ def test_open_root_with_object_reads_both_objects_in_one_call(
     rounds = count_store_rounds(monkeypatch)
     open_root_with_object(reader_tree, None, "recording.json")
     assert rounds == [2]
+
+
+def _is_group_0(name, document):
+    return name == "0"
+
+
+def test_open_detached_root_leaves_the_detached_nodes_out_of_the_root(
+    reader_tree,
+):
+    opened = open_detached_root(reader_tree, None, None, _is_group_0)
+    groups, arrays = descendants(opened.root)
+    assert set(groups) == {"4"}
+    assert set(arrays) == {"4/events"}
+    assert set(opened.detached) == {"0", "0/raw", "0/1", "0/1/minmax"}
+    assert opened.detached["0/raw"]["node_type"] == "array"
+
+
+def test_open_detached_root_detaches_nothing_without_a_predicate(reader_tree):
+    opened = open_detached_root(reader_tree, None, None, None)
+    assert opened.detached == {}
+    assert set(descendants(opened.root)[1]) == {
+        "0/raw",
+        "0/1/minmax",
+        "4/events",
+    }
+    assert opened.complete() is opened.root
+
+
+def test_the_complete_root_holds_the_detached_nodes(reader_tree):
+    opened = open_detached_root(reader_tree, None, None, _is_group_0)
+    complete = opened.complete()
+    assert set(descendants(complete)[1]) == {
+        "0/raw",
+        "0/1/minmax",
+        "4/events",
+    }
+    assert complete.store is opened.root.store
+
+
+def test_open_detached_root_fetches_the_object_beside_the_root(reader_tree):
+    opened = open_detached_root(
+        reader_tree, None, "recording.json", _is_group_0
+    )
+    assert opened.extra == _RECORDING_TEXT.encode()
+
+
+def test_open_detached_root_still_requires_consolidated_metadata(tmp_path):
+    path = tmp_path / "bundle"
+    open_group(path, {"tsz": _ROOT_TSZ})
+    with pytest.raises(ValueError, match="no consolidated metadata"):
+        open_detached_root(path, None, None, _is_group_0)
+
+
+def test_split_documents_moves_a_top_level_group_and_what_lies_below_it():
+    documents = {
+        "0": {"node_type": "group"},
+        "0/raw": {"node_type": "array"},
+        "10": {"node_type": "group"},
+        "1": {"node_type": "group"},
+        "1/1": {"node_type": "group"},
+    }
+    kept, detached = split_documents(
+        documents, lambda name, document: name in ("0", "1")
+    )
+    assert set(kept) == {"10"}
+    assert set(detached) == {"0", "0/raw", "1", "1/1"}
+
+
+def _raw_handle(reader_tree):
+    opened = open_detached_root(reader_tree, None, None, _is_group_0)
+    return ArrayHandle(
+        opened.root.store_path, "0/raw", opened.detached["0/raw"]
+    )
+
+
+def test_an_array_handle_reports_the_shape_and_dtype_without_zarr(
+    reader_tree, monkeypatch
+):
+    opened = open_detached_root(reader_tree, None, None, _is_group_0)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("zarr parsed an array document")
+
+    monkeypatch.setattr(ArrayV3Metadata, "from_dict", refuse)
+    handle = ArrayHandle(
+        opened.root.store_path, "0/raw", opened.detached["0/raw"]
+    )
+    assert handle.shape == (10,)
+    assert handle.ndim == 1
+    assert handle.dtype == np.float32
+    assert handle.path == "0/raw"
+
+
+def test_an_array_handle_builds_the_zarr_array_once(reader_tree):
+    handle = _raw_handle(reader_tree)
+    array = handle.zarr
+    assert handle.zarr is array
+    assert zarr_array(handle) is array
+    assert zarr_array(array) is array
+    assert array.path == "0/raw"
+    assert array.shape == handle.shape
+    assert np.dtype(array.dtype) == handle.dtype
+    assert list(handle[2:5]) == [2.0, 3.0, 4.0]
+
+
+def test_an_array_handle_matches_the_array_that_zarr_opens(reader_tree):
+    opened = open_detached_root(reader_tree, None, None, None)
+    documents = open_detached_root(reader_tree, None, None, _is_group_0)
+    for path, document in documents.detached.items():
+        if document["node_type"] != "array":
+            continue
+        handle = ArrayHandle(documents.root.store_path, path, document)
+        expected = opened.complete()[path]
+        assert handle.shape == expected.shape
+        assert handle.dtype == np.dtype(expected.dtype)
+        assert handle.zarr.path == expected.path
+
+
+def test_an_array_handle_raises_the_zarr_error_for_an_unusual_document(
+    reader_tree,
+):
+    opened = open_detached_root(reader_tree, None, None, _is_group_0)
+    document = {**opened.detached["0/raw"], "data_type": {"name": "float32"}}
+    with pytest.raises(ValueError, match="Invalid data_type"):
+        ArrayHandle(opened.root.store_path, "0/raw", document)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"zarr_format": 2}, {"node_type": "group"}, {"zarr_format": None}],
+)
+def test_an_array_handle_rejects_a_document_that_is_not_a_v3_array(
+    reader_tree, changes
+):
+    opened = open_detached_root(reader_tree, None, None, _is_group_0)
+    document = {**opened.detached["0/raw"], **changes}
+    with pytest.raises(ValueError, match="must be a Zarr v3 array document"):
+        ArrayHandle(opened.root.store_path, "0/raw", document)
+
+
+def test_a_channel_array_over_a_handle_reads_the_same_rows(reader_tree):
+    opened = open_detached_root(reader_tree, None, None, _is_group_0)
+    handle = ArrayHandle(
+        opened.root.store_path, "0/1/minmax", opened.detached["0/1/minmax"]
+    )
+    channel = ChannelArray(handle, 1)
+    assert channel.shape == (3,)
+    assert channel.path == "0/1/minmax"
+    assert channel.array is handle.zarr
+    assert [float(value) for value in channel[:]] == [1.0, 3.0, 5.0]
 
 
 def test_open_root_with_object_raises_group_not_found_without_zarr_json(

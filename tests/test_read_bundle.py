@@ -246,6 +246,66 @@ def test_open_bundle_rejects_a_runs_array_of_the_wrong_shape(
         open_bundle(_copy(runs_bundle, edit_root=narrow))
 
 
+def test_open_bundle_rejects_a_node_of_a_continuous_group_of_unknown_type(
+    mixed_bundle,
+):
+    def retype(document):
+        _nodes(document)["0/raw"]["node_type"] = "table"
+
+    with pytest.raises(ValueError, match=r"0/raw: node_type must be group or"):
+        open_bundle(_copy(mixed_bundle, edit_root=retype))
+
+
+def test_open_bundle_rejects_a_node_of_a_continuous_group_that_is_no_object(
+    mixed_bundle,
+):
+    def break_node(document):
+        _nodes(document)["0/raw"] = []
+
+    with pytest.raises(ValueError, match=r"0/raw: metadata must be a JSON obj"):
+        open_bundle(_copy(mixed_bundle, edit_root=break_node))
+
+
+def test_open_bundle_does_not_parse_the_arrays_of_a_continuous_group(
+    tmp_path, monkeypatch
+):
+    path = write_group_bundle(tmp_path / "bundle")
+    parsed = []
+    real = zarr.core.metadata.ArrayV3Metadata.from_dict.__func__
+
+    def record(cls, data, **kwargs):
+        parsed.append(data["shape"])
+        return real(cls, data, **kwargs)
+
+    monkeypatch.setattr(
+        zarr.core.metadata.ArrayV3Metadata, "from_dict", classmethod(record)
+    )
+    bundle = open_bundle(path)
+    opened = len(parsed)
+    assert [FULL_SAMPLES, 3] not in parsed
+    bundle.continuous[0].read(0, 1000)
+    assert parsed[opened:] == [[FULL_SAMPLES, 3]]
+
+
+def test_the_root_of_a_bundle_holds_the_continuous_groups(mixed_bundle):
+    with open_bundle(mixed_bundle) as bundle:
+        assert bundle.root is bundle.root
+        assert {"0", "1", "2", "3", "4"} <= set(bundle.root.group_keys())
+        assert "raw" in set(bundle.root["0"].array_keys())
+
+
+def test_a_bundle_closes_and_names_its_location_without_its_full_root(
+    mixed_bundle, monkeypatch
+):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the full root was built")
+
+    bundle = open_bundle(mixed_bundle)
+    monkeypatch.setattr(zarr.core.group.AsyncGroup, "from_dict", refuse)
+    assert bundle.location == mixed_bundle.as_uri()
+    bundle.close()
+
+
 def test_channels_is_a_read_only_mapping_in_index_order(mixed):
     assert isinstance(mixed.channels, MappingProxyType)
     assert [channel.index for channel in mixed.channels.values()] == [

@@ -24,7 +24,7 @@ import numpy as np
 import numpy.typing as npt
 
 from timeseries_zarr.constants import MICROSECONDS_PER_SECOND
-from timeseries_zarr.zarr_io import ZarrArray
+from timeseries_zarr.zarr_io import ArrayLike
 
 _HALF: Final = 0.5
 
@@ -417,7 +417,7 @@ def check_level_arrays(
 
 
 def array_error(
-    where: str, name: str, expectation: str, array: ZarrArray | None
+    where: str, name: str, expectation: str, array: ArrayLike | None
 ) -> ValueError:
     """Return the error for a missing array or one of the wrong layout.
 
