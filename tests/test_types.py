@@ -211,6 +211,58 @@ def test_writeopts_chunk_rows_default_to_the_inner_chunk_samples():
     assert opts.inner_rows == INNER_CHUNK_SAMPLES
 
 
+def test_writeopts_defaults_to_the_channel_layout():
+    opts = WriteOpts()
+    assert opts.layout == "channel"
+    assert opts.channels_per_chunk is None
+
+
+def test_writeopts_raw_rows_in_the_time_layout_hold_two_seconds():
+    opts = WriteOpts(layout="time")
+    assert opts.raw_rows(30000.0) == 60000
+    assert opts.raw_rows(512.0) == 1024
+    assert opts.raw_rows(0.1) == 1
+    assert opts.inner_rows == INNER_CHUNK_SAMPLES
+
+
+def test_writeopts_inner_len_sets_the_raw_rows_of_the_time_layout():
+    opts = WriteOpts(layout="time", inner_len=100)
+    assert opts.raw_rows(30000.0) == 100
+    assert opts.inner_rows == 100
+
+
+def test_writeopts_rejects_an_unknown_layout():
+    with pytest.raises(ValueError, match="layout must be channel or time"):
+        WriteOpts(layout="space")
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 2.5])
+@pytest.mark.parametrize("layout", ["channel", "time"])
+def test_writeopts_rejects_channels_per_chunk_below_1_or_not_an_int(
+    layout, value
+):
+    with pytest.raises(ValueError, match="channels_per_chunk must be"):
+        WriteOpts(layout=layout, channels_per_chunk=value)
+
+
+@pytest.mark.parametrize("value", [None, 1])
+def test_writeopts_channel_layout_takes_one_channel_per_chunk(value):
+    assert WriteOpts(channels_per_chunk=value).channels_per_chunk == value
+
+
+def test_writeopts_channel_layout_rejects_several_channels_per_chunk():
+    with pytest.raises(
+        ValueError, match="channels_per_chunk must be 1 or None.* got 4$"
+    ):
+        WriteOpts(channels_per_chunk=4)
+
+
+def test_writeopts_time_layout_takes_any_channels_per_chunk():
+    assert (
+        WriteOpts(layout="time", channels_per_chunk=4).channels_per_chunk == 4
+    )
+
+
 def test_writeopts_inner_len_sets_every_chunk_rows():
     opts = WriteOpts(inner_len=100)
     assert opts.raw_rows(30000.0) == 100

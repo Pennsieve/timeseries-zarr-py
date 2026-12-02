@@ -12,6 +12,7 @@ from timeseries_zarr.constants import (
     INNER_CHUNK_SAMPLES,
     MAX_BLOSC_LEVEL,
     TARGET_SHARD_BYTES,
+    chunk_rows_for,
     integer_like,
     max_levels_for,
     normalize_factors,
@@ -41,6 +42,15 @@ bitshuffle. "zstd" is plain Zstandard.
 """
 
 _COMPRESSORS: Final = ("blosc-zstd", "blosc-lz4", "zstd")
+
+type Layout = Literal["channel", "time"]
+"""How the arrays of a continuous group chunk the channel axis.
+
+"channel" gives every channel its own chunks and shards. "time" gives a chunk
+the rows of several channels, and a shard the chunks of every channel.
+"""
+
+_LAYOUTS: Final = ("channel", "time")
 
 type VoltagePolicy = Literal["convert", "require_uv"]
 """How the writer treats the unit of a continuous channel.
@@ -214,8 +224,16 @@ class WriteOpts:
             event_level_cap allow. A channel kind with a lower limit stops at
             that limit.
         min_bins: The fewest bins a level may hold, at least 1.
+        layout: How the arrays of a continuous group chunk the channel axis.
+            "channel" puts one channel in each chunk and shard. "time" puts
+            channels_per_chunk channels in each chunk and every channel in
+            each shard.
+        channels_per_chunk: The channels of an inner chunk in the time layout,
+            at least 1. None gives the smaller of CHANNELS_PER_CHUNK and the
+            channels of the group. The channel layout accepts None or 1.
         inner_len: The rows of an inner chunk of every array, at least 1.
-            None gives INNER_CHUNK_SAMPLES rows.
+            None gives INNER_CHUNK_SAMPLES rows, except for a raw chunk in the
+            time layout, which holds TIME_CHUNK_SECONDS of samples.
         target_shard_bytes: The target size of an outer shard in bytes, at
             least 1.
         write_var: Whether to add the var member to every level. Requires
@@ -241,6 +259,8 @@ class WriteOpts:
     event_decimation_factor: int | None = None
     max_levels: int | None = None
     min_bins: int = 1024
+    layout: Layout = "channel"
+    channels_per_chunk: int | None = None
     inner_len: int | None = None
     target_shard_bytes: int = TARGET_SHARD_BYTES
     write_var: bool = False
@@ -258,6 +278,8 @@ class WriteOpts:
         Args:
             rate_hz: The sample rate of the channel in Hz.
         """
+        if self.inner_len is None and self.layout == "time":
+            return chunk_rows_for(rate_hz)
         return self.inner_rows
 
     @property
@@ -309,6 +331,29 @@ class WriteOpts:
             return cap
         return min(self.max_levels, cap)
 
+    def _check_layout(self) -> None:
+        """Raise unless layout and channels_per_chunk agree and are in range.
+
+        Raises:
+            ValueError: A setting lies outside its range.
+        """
+        if self.layout not in _LAYOUTS:
+            raise ValueError(
+                f"layout must be channel or time, got {self.layout!r}"
+            )
+        group = self.channels_per_chunk
+        if group is not None and (
+            not isinstance(group, int) or isinstance(group, bool) or group < 1
+        ):
+            raise ValueError(
+                f"channels_per_chunk must be 1 or more, got {group!r}"
+            )
+        if self.layout == "channel" and group not in (None, 1):
+            raise ValueError(
+                "channels_per_chunk must be 1 or None in the channel layout, "
+                f"got {group}"
+            )
+
     def __post_init__(self) -> None:
         """Raise on a setting outside its type or range.
 
@@ -348,6 +393,7 @@ class WriteOpts:
                 f"blosc_level must be 0 through {MAX_BLOSC_LEVEL}, got "
                 f"{self.blosc_level!r}"
             )
+        self._check_layout()
         if self.max_workers is not None and self.max_workers < 1:
             raise ValueError(
                 f"max_workers must be 1 or more, got {self.max_workers}"

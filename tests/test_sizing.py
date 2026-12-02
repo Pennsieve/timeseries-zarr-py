@@ -7,14 +7,16 @@ from timeseries_zarr.constants import (
     INNER_CHUNK_SAMPLES,
     SHARD_INDEX_ENTRY_BYTES,
     TARGET_SHARD_BYTES,
+    chunk_rows_for,
 )
 from timeseries_zarr.sizing import (
     channel_sizing,
     channel_writer_bytes,
     channels_per_chunk_for,
     chunk_and_shard,
-    chunk_rows_for,
     chunk_shape_for_level,
+    group_level_sizing,
+    group_raw_sizing,
     level_sizing,
     member_sizing,
     raw_sizing,
@@ -450,3 +452,44 @@ def test_time_sizing_of_an_empty_array_takes_one_slot():
 def test_time_sizing_rejects_a_chunk_without_rows():
     with pytest.raises(ValueError, match="chunk_rows"):
         time_sizing(10, 4, FLOAT32_BYTES, 0, 4)
+
+
+def test_group_raw_sizing_in_the_channel_layout_gives_each_channel_a_chunk():
+    sizing = group_raw_sizing(WriteOpts(), 100_000, 4, 30000.0)
+    assert sizing.chunk_shape == (8192, 1)
+    assert sizing.shard_shape[1] == 1
+    assert sizing == channel_sizing(raw_sizing(100_000))
+
+
+def test_group_raw_sizing_in_the_time_layout_follows_the_rate():
+    opts = WriteOpts(layout="time")
+    sizing = group_raw_sizing(opts, 4_000_000, 200, 2000.0)
+    assert sizing == ChunkShard((4000, 8), (20000, 200))
+
+
+def test_group_raw_sizing_in_the_time_layout_takes_channels_per_chunk():
+    opts = WriteOpts(layout="time", channels_per_chunk=4, inner_len=64)
+    sizing = group_raw_sizing(opts, 1000, 10, 2000.0)
+    assert sizing.chunk_shape == (64, 4)
+    assert sizing.shard_shape[1] == 12
+
+
+def test_group_level_sizing_in_the_channel_layout_shares_the_row_counts():
+    sizing = group_level_sizing(WriteOpts(), 100_000, 4)
+    assert sizing.minmax.chunk_shape == (8192, 1, 2)
+    assert sizing.member.chunk_shape == (8192, 1)
+    assert sizing.member.shard_shape[0] == sizing.minmax.shard_shape[0]
+
+
+def test_group_level_sizing_in_the_time_layout_sizes_each_member_by_its_bytes():
+    opts = WriteOpts(layout="time")
+    sizing = group_level_sizing(opts, 1_000_000, 200)
+    assert sizing.minmax.chunk_shape == (8192, 8, 2)
+    assert sizing.minmax.shard_shape == (8192, 200, 2)
+    assert sizing.member.chunk_shape == (8192, 8)
+    assert sizing.member.shard_shape == (8192 * 2, 200)
+
+
+def test_group_level_sizing_in_the_time_layout_uses_inner_len_for_the_rows():
+    opts = WriteOpts(layout="time", inner_len=32)
+    assert group_level_sizing(opts, 1000, 3).minmax.chunk_shape == (32, 3, 2)

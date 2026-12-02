@@ -1,6 +1,7 @@
 """Chunk and shard shape computation for Zarr pyramid arrays."""
 
 from math import ceil, prod
+from typing import NamedTuple
 
 from timeseries_zarr.constants import (
     CHANNEL_APPEND_BYTES,
@@ -12,7 +13,6 @@ from timeseries_zarr.constants import (
     SHARD_INDEX_ENTRY_BYTES,
     STATISTIC_ROW_BYTES,
     TARGET_SHARD_BYTES,
-    TIME_CHUNK_SECONDS,
 )
 from timeseries_zarr.planning import raw_shape
 from timeseries_zarr.types import ChunkShard, WriteOpts
@@ -148,14 +148,6 @@ def channel_sizing(sizing: ChunkShard) -> ChunkShard:
     )
 
 
-def chunk_rows_for(rate_hz: float) -> int:
-    """Return the rows of a raw chunk in the time layout.
-
-    The chunk holds TIME_CHUNK_SECONDS of samples at rate_hz, at least one row.
-    """
-    return max(1, round(TIME_CHUNK_SECONDS * rate_hz))
-
-
 def channels_per_chunk_for(channels: int, requested: int | None = None) -> int:
     """Return the channels of one chunk in the time layout.
 
@@ -224,6 +216,83 @@ def time_sizing(
     return ChunkShard(
         chunk_shape=(chunk_rows, group, *trailing_shape),
         shard_shape=(slots * chunk_rows, width, *trailing_shape),
+    )
+
+
+class LevelSizing(NamedTuple):
+    """The sizing of the arrays of one level of a group.
+
+    Attributes:
+        minmax: The chunk and shard shapes of minmax, with a channel axis.
+        member: The chunk and shard shapes of mean, var, and count, with a
+            channel axis.
+    """
+
+    minmax: ChunkShard
+    member: ChunkShard
+
+
+def group_raw_sizing(
+    opts: WriteOpts, length: int, channels: int, rate_hz: float
+) -> ChunkShard:
+    """Return the chunk and shard shapes of the raw array of a group.
+
+    The array has shape (length, channels). The layout of opts gives one
+    channel to each chunk, or the channels of a chunk in the time layout.
+
+    Args:
+        opts: The write settings.
+        length: The rows of the array.
+        channels: The channels of the group.
+        rate_hz: The sample rate of the group.
+    """
+    rows = opts.raw_rows(rate_hz)
+    if opts.layout == "time":
+        return time_sizing(
+            length,
+            channels,
+            FLOAT32_BYTES,
+            rows,
+            channels_per_chunk_for(channels, opts.channels_per_chunk),
+            target_shard_bytes=opts.target_shard_bytes,
+        )
+    return channel_sizing(raw_sizing(length, rows, opts.target_shard_bytes))
+
+
+def group_level_sizing(
+    opts: WriteOpts, bins: int, channels: int
+) -> LevelSizing:
+    """Return the chunk and shard shapes of the members of a level of a group.
+
+    minmax has shape (bins, channels, 2), and mean, var, and count have shape
+    (bins, channels). In the channel layout the members share the row counts
+    of minmax. In the time layout each member sizes its shard by its own
+    bytes.
+
+    Args:
+        opts: The write settings.
+        bins: The rows of each member.
+        channels: The channels of the group.
+    """
+    rows = opts.inner_rows
+    if opts.layout == "time":
+        group = channels_per_chunk_for(channels, opts.channels_per_chunk)
+
+        def sized(trailing_shape: tuple[int, ...]) -> ChunkShard:
+            return time_sizing(
+                bins,
+                channels,
+                FLOAT32_BYTES,
+                rows,
+                group,
+                trailing_shape,
+                opts.target_shard_bytes,
+            )
+
+        return LevelSizing(sized((ENVELOPE_PAIR_SIZE,)), sized(()))
+    minmax = level_sizing(bins, rows, opts.target_shard_bytes)
+    return LevelSizing(
+        channel_sizing(minmax), channel_sizing(member_sizing(minmax))
     )
 
 

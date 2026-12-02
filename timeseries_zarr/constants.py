@@ -245,6 +245,14 @@ _NOT_FACTOR_TYPES: Final = (
 """Types that never hold a decimation factor, whatever they contain."""
 
 
+def chunk_rows_for(rate_hz: float) -> int:
+    """Return the rows of a raw chunk in the time layout.
+
+    The chunk holds TIME_CHUNK_SECONDS of samples at rate_hz, at least one row.
+    """
+    return max(1, round(TIME_CHUNK_SECONDS * rate_hz))
+
+
 def integer_like(value: object) -> int | None:
     """Return value as a plain int, or None when it is not integer-like.
 
