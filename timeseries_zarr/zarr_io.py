@@ -1691,6 +1691,11 @@ class _Placement:
         self._layout = layout
         self._plan = plan
         self._destination = destination
+        self._chunk_size = (
+            layout.chunk_rows
+            * layout.chunk_columns
+            * int(np.prod(layout.trailing_shape, dtype=np.int64))
+        )
 
     def place(self, run: _ShardRun, found: _FetchedShard | None) -> None:
         """Decode the chunks of a run into the output.
@@ -1885,14 +1890,9 @@ class _Placement:
             ]
         else:
             return None
-        size = (
-            layout.chunk_rows
-            * layout.chunk_columns
-            * int(np.prod(layout.trailing_shape, dtype=np.int64))
-        )
         if (
             target.dtype != layout.dtype
-            or target.size != size
+            or target.size != self._chunk_size
             or not target.flags.c_contiguous
             or not target.flags.writeable
         ):

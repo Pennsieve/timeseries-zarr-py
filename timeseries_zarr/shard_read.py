@@ -7,6 +7,7 @@ of its rows, compressed with Zstd or Blosc.
 """
 
 import struct
+import sys
 import threading
 import weakref
 from collections import OrderedDict
@@ -16,7 +17,7 @@ from typing import Final, Literal
 import google_crc32c
 import numpy as np
 import numpy.typing as npt
-from numcodecs.blosc import Blosc
+from numcodecs.blosc import decompress as _blosc_decompress
 from numcodecs.zstd import Zstd
 
 ShardIndex = npt.NDArray[np.uint64]
@@ -34,10 +35,11 @@ _ZSTD_SINGLE_SEGMENT: Final = 0x20
 _ZSTD_DICTIONARY_BYTES: Final = (0, 1, 2, 4)
 _ZSTD_CONTENT_SIZE_BYTES: Final = (1, 2, 4, 8)
 _ZSTD = Zstd()
-_BLOSC = Blosc()
 _BLOSC_HEADER_BYTES: Final = 16
 _BLOSC_NBYTES_OFFSET: Final = 4
 _BLOSC_CBYTES_OFFSET: Final = 12
+_UINT32: Final = struct.Struct("<I")
+_LITTLE_ENDIAN_MARKS: Final = "<|" if sys.byteorder == "big" else "<|="
 
 type ChunkCodecName = Literal["zstd", "blosc"]
 """The compression of an inner chunk, after the bytes codec."""
@@ -53,6 +55,11 @@ def coordinates_text(position: int | ShardCoordinates) -> str:
     if isinstance(position, int):
         return str(position)
     return "/".join(str(number) for number in position)
+
+
+def _where(array_path: str, shard: int | ShardCoordinates) -> str:
+    """Return the text that names a shard of an array in an error message."""
+    return f"shard {coordinates_text(shard)} of array {array_path}"
 
 
 def parse_index(
@@ -202,7 +209,6 @@ def decode_chunks(
             f"out must be a writable C-contiguous little-endian array of "
             f"{rows} rows, got {out.shape[0]} rows of dtype {out.dtype}"
         )
-    where = f"shard {coordinates_text(shard)} of array {array_path}"
     view = memoryview(data).cast("B")
     chunk_bytes = out[:chunk_rows].nbytes
     for slot in range(first_slot, stop_slot):
@@ -214,6 +220,7 @@ def decode_chunks(
             continue
         start = offset - data_offset
         if start < 0 or start + length > len(view):
+            where = _where(array_path, shard)
             raise ValueError(
                 f"chunk {slot} of {where} lies at bytes [{offset}, "
                 f"{offset + length}) and the data holds "
@@ -222,7 +229,14 @@ def decode_chunks(
                 "short)"
             )
         decode = _decode_blosc if codec == "blosc" else _decode_chunk
-        decode(view[start : start + length], target, chunk_bytes, slot, where)
+        decode(
+            view[start : start + length],
+            target,
+            chunk_bytes,
+            slot,
+            array_path,
+            shard,
+        )
 
 
 def decode_chunk(
@@ -257,11 +271,11 @@ def decode_chunk(
             it decodes to other than the bytes of out, or if out is not
             writable, C-contiguous, and little-endian.
     """
-    where = f"shard {coordinates_text(shard)} of array {array_path}"
+    flags = out.flags
     if (
-        not out.flags.c_contiguous
-        or not out.flags.writeable
-        or out.dtype != out.dtype.newbyteorder("<")
+        not flags.c_contiguous
+        or not flags.writeable
+        or out.dtype.byteorder not in _LITTLE_ENDIAN_MARKS
     ):
         raise ValueError(
             "out must be a writable C-contiguous little-endian array, got "
@@ -270,6 +284,7 @@ def decode_chunk(
     view = memoryview(data).cast("B")
     start = offset - data_offset
     if start < 0 or start + length > len(view):
+        where = _where(array_path, shard)
         raise ValueError(
             f"chunk {coordinates_text(chunk)} of {where} lies at bytes "
             f"[{offset}, {offset + length}) and the data holds "
@@ -277,7 +292,14 @@ def decode_chunk(
             "chunk inside the data (the shard may be cut short)"
         )
     decode = _decode_blosc if codec == "blosc" else _decode_chunk
-    decode(view[start : start + length], out, out.nbytes, chunk, where)
+    decode(
+        view[start : start + length],
+        out,
+        out.nbytes,
+        chunk,
+        array_path,
+        shard,
+    )
 
 
 class ShardIndexCache:
@@ -418,10 +440,10 @@ def _decode_chunk(
     target: npt.NDArray[np.generic],
     chunk_bytes: int,
     slot: int | ShardCoordinates,
-    where: str,
+    array_path: str,
+    shard: int | ShardCoordinates,
 ) -> None:
     """Decode one Zstd frame into target, which holds chunk_bytes bytes."""
-    label = coordinates_text(slot)
     declared = _frame_content_size(frame)
     try:
         if declared is None:
@@ -437,12 +459,14 @@ def _decode_chunk(
                 _ZSTD.decode(frame, out=target.reshape(-1).view(np.uint8))
     except (RuntimeError, ValueError) as error:
         raise ValueError(
-            f"chunk {label} of {where} does not decode as Zstd, expected a "
-            f"complete frame of {chunk_bytes} bytes: {error}"
+            f"chunk {coordinates_text(slot)} of "
+            f"{_where(array_path, shard)} does not decode as Zstd, expected "
+            f"a complete frame of {chunk_bytes} bytes: {error}"
         ) from error
     if size != chunk_bytes:
         raise ValueError(
-            f"chunk {label} of {where} decodes to {size} bytes, expected "
+            f"chunk {coordinates_text(slot)} of "
+            f"{_where(array_path, shard)} decodes to {size} bytes, expected "
             f"{chunk_bytes} bytes"
         )
 
@@ -452,40 +476,64 @@ def _decode_blosc(
     target: npt.NDArray[np.generic],
     chunk_bytes: int,
     slot: int | ShardCoordinates,
-    where: str,
+    array_path: str,
+    shard: int | ShardCoordinates,
 ) -> None:
     """Decode one Blosc frame into target, which holds chunk_bytes bytes."""
-    label = coordinates_text(slot)
-    expected = (
-        f"chunk {label} of {where} does not decode as Blosc, expected a "
-        f"complete frame that decodes to {chunk_bytes} bytes"
+    if len(frame) >= _BLOSC_HEADER_BYTES:
+        size = _UINT32.unpack_from(frame, _BLOSC_NBYTES_OFFSET)[0]
+        stored = _UINT32.unpack_from(frame, _BLOSC_CBYTES_OFFSET)[0]
+        if stored <= len(frame) and size == chunk_bytes:
+            try:
+                _blosc_decompress(frame, target.reshape(-1).view(np.uint8))
+            except (RuntimeError, ValueError) as error:
+                raise ValueError(
+                    f"{_blosc_expected(slot, array_path, shard, chunk_bytes)}"
+                    f": {error}"
+                ) from error
+            return
+    _raise_blosc_header(frame, chunk_bytes, slot, array_path, shard)
+
+
+def _blosc_expected(
+    slot: int | ShardCoordinates,
+    array_path: str,
+    shard: int | ShardCoordinates,
+    chunk_bytes: int,
+) -> str:
+    """Return the start of the message of a Blosc chunk that fails."""
+    return (
+        f"chunk {coordinates_text(slot)} of {_where(array_path, shard)} "
+        "does not decode as Blosc, expected a complete frame that decodes "
+        f"to {chunk_bytes} bytes"
     )
+
+
+def _raise_blosc_header(
+    frame: memoryview,
+    chunk_bytes: int,
+    slot: int | ShardCoordinates,
+    array_path: str,
+    shard: int | ShardCoordinates,
+) -> None:
+    """Raise ValueError for the header of a Blosc frame that does not fit."""
+    expected = _blosc_expected(slot, array_path, shard, chunk_bytes)
     if len(frame) < _BLOSC_HEADER_BYTES:
         raise ValueError(
             f"{expected}: the frame holds {len(frame)} bytes, fewer than "
             f"the {_BLOSC_HEADER_BYTES} of a header"
         )
-    size = _header_field(frame, _BLOSC_NBYTES_OFFSET)
-    stored = _header_field(frame, _BLOSC_CBYTES_OFFSET)
+    size = _UINT32.unpack_from(frame, _BLOSC_NBYTES_OFFSET)[0]
+    stored = _UINT32.unpack_from(frame, _BLOSC_CBYTES_OFFSET)[0]
     if stored > len(frame):
         raise ValueError(
             f"{expected}: the header declares {stored} bytes and the frame "
             f"holds {len(frame)}"
         )
-    if size != chunk_bytes:
-        raise ValueError(
-            f"chunk {label} of {where} decodes to {size} bytes, expected "
-            f"{chunk_bytes} bytes"
-        )
-    try:
-        _BLOSC.decode(frame, out=target.reshape(-1).view(np.uint8))
-    except (RuntimeError, ValueError) as error:
-        raise ValueError(f"{expected}: {error}") from error
-
-
-def _header_field(frame: memoryview, offset: int) -> int:
-    """Return the little-endian uint32 at offset in a Blosc header."""
-    return int.from_bytes(frame[offset : offset + 4], "little")
+    raise ValueError(
+        f"chunk {coordinates_text(slot)} of {_where(array_path, shard)} "
+        f"decodes to {size} bytes, expected {chunk_bytes} bytes"
+    )
 
 
 def _frame_content_size(frame: memoryview) -> int | None:
