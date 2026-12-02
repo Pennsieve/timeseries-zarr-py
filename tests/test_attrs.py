@@ -8,19 +8,16 @@ import pytest
 import zarr
 
 from timeseries_zarr.attrs import (
-    ContinuousAttrs,
     ContinuousGroupAttrs,
     CountLevelAttrs,
     EventAttrs,
     GroupChannelAttrs,
     WaveformAttrs,
-    continuous_channel_attrs,
     continuous_group_attrs,
     event_channel_attrs,
     label_count,
     level_group_attrs,
     parse_channel_kind,
-    parse_continuous_attrs,
     parse_continuous_group_attrs,
     parse_count_level_attrs,
     parse_event_attrs,
@@ -43,72 +40,6 @@ from timeseries_zarr.zarr_io import (
 
 def test_root_attrs_carries_the_format_version_under_tsz():
     assert root_attrs() == {"tsz": {"version": FORMAT_VERSION}}
-
-
-def test_continuous_channel_attrs_nests_every_key_under_tsz():
-    attrs = continuous_channel_attrs(
-        "LA4", "N:channel:7f3a", 2000.0, 0, "uV", None
-    )
-    assert attrs == {
-        "tsz": {
-            "kind": "continuous",
-            "name": "LA4",
-            "id": "N:channel:7f3a",
-            "rate_hz": 2000.0,
-            "offset_us": 0,
-            "unit": "uV",
-        }
-    }
-
-
-def test_continuous_channel_attrs_keeps_a_positive_offset():
-    attrs = continuous_channel_attrs("c", "i", 512.0, 500_000, "uV", None)
-    assert attrs["tsz"]["offset_us"] == 500_000
-
-
-@pytest.mark.parametrize("rate_hz", [0.0, -1.0, float("nan"), float("inf")])
-def test_continuous_channel_attrs_rejects_a_rate_that_is_not_finite_and_positive(
-    rate_hz,
-):
-    with pytest.raises(ValueError, match="rate_hz"):
-        continuous_channel_attrs("c", "i", rate_hz, 0, "uV", None)
-
-
-@pytest.mark.parametrize("offset_us", [2**53, -(2**53)])
-def test_continuous_channel_attrs_rejects_an_offset_at_the_time_limit(
-    offset_us,
-):
-    with pytest.raises(ValueError, match=r"offset_us.*\(-2\^53, 2\^53\)"):
-        continuous_channel_attrs("c", "i", 512.0, offset_us, "uV", None)
-
-
-def test_continuous_channel_attrs_accepts_the_offsets_next_to_the_time_limit():
-    for offset_us in (2**53 - 1, 1 - 2**53):
-        attrs = continuous_channel_attrs("c", "i", 512.0, offset_us, "uV", None)
-        assert attrs["tsz"]["offset_us"] == offset_us
-
-
-def test_continuous_channel_attrs_keeps_a_negative_offset():
-    attrs = continuous_channel_attrs("c", "i", 512.0, -32_000, "uV", None)
-    assert attrs["tsz"]["offset_us"] == -32_000
-
-
-def test_continuous_channel_attrs_writes_the_given_provenance_last():
-    attrs = continuous_channel_attrs(
-        "LA4", "i", 2000.0, 0, "uV", {"software": "acquire 4.1"}
-    )
-    assert attrs == {
-        "tsz": {
-            "kind": "continuous",
-            "name": "LA4",
-            "id": "i",
-            "rate_hz": 2000.0,
-            "offset_us": 0,
-            "unit": "uV",
-            "provenance": {"software": "acquire 4.1"},
-        }
-    }
-    assert list(attrs["tsz"])[-1] == "provenance"
 
 
 def test_event_channel_attrs_minimal_holds_kind_and_name_only():
@@ -255,17 +186,11 @@ def test_waveform_array_attrs_accepts_the_last_sample_as_the_event_sample():
     assert attrs["tsz"]["event_sample"] == 31
 
 
-def _continuous(provenance):
-    return continuous_channel_attrs("c", "i", 512.0, 0, "uV", provenance)
-
-
 def _event(provenance):
     return event_channel_attrs("m", None, None, None, None, provenance)
 
 
-_BUILDERS = pytest.mark.parametrize(
-    "build", [_continuous, _event], ids=["continuous", "event"]
-)
+_BUILDERS = pytest.mark.parametrize("build", [_event], ids=["event"])
 
 
 @_BUILDERS
@@ -353,12 +278,6 @@ def _missing(where, key, expectation):
     return re.escape(f"{where}: tsz.{key} is missing; it must be {expectation}")
 
 
-_CONTINUOUS = {
-    "kind": "continuous",
-    "name": "LA4",
-    "rate_hz": 512.0,
-    "unit": "uV",
-}
 _EVENT = {"kind": "event", "name": "marks"}
 _HUGE = 10**400
 _INT64_MAX = 2**63 - 1
@@ -490,165 +409,6 @@ def test_parse_channel_kind_rejects_a_kind_that_is_not_a_string(kind):
 def test_parse_channel_kind_rejects_a_group_without_tsz():
     with pytest.raises(ValueError, match="channel 4: tsz is missing"):
         parse_channel_kind({}, "channel 4")
-
-
-@pytest.mark.parametrize(
-    "provenance", [None, {"software": "acquire 4.1", "bands_hz": [80, 250]}]
-)
-def test_parse_continuous_attrs_reads_back_what_the_builder_writes(provenance):
-    attributes = continuous_channel_attrs(
-        "LA4", "N:channel:7f3a", 2000.0, 500_000, "uV", provenance
-    )
-    assert parse_continuous_attrs(_stored(attributes), "channel 0") == (
-        ContinuousAttrs(
-            name="LA4",
-            id="N:channel:7f3a",
-            unit="uV",
-            rate_hz=2000.0,
-            offset_us=500_000,
-            provenance=provenance,
-        )
-    )
-
-
-def test_parse_continuous_attrs_defaults_the_optional_keys():
-    parsed = parse_continuous_attrs({"tsz": _CONTINUOUS}, "channel 0")
-    assert parsed == ContinuousAttrs(
-        name="LA4",
-        id=None,
-        unit="uV",
-        rate_hz=512.0,
-        offset_us=0,
-        provenance=None,
-    )
-
-
-def test_parse_continuous_attrs_returns_an_integer_rate_as_a_float():
-    parsed = parse_continuous_attrs(
-        {"tsz": {**_CONTINUOUS, "rate_hz": 30000}}, "channel 0"
-    )
-    assert parsed.rate_hz == 30000.0
-    assert type(parsed.rate_hz) is float
-
-
-def test_parse_continuous_attrs_accepts_an_integral_float_offset():
-    parsed = parse_continuous_attrs(
-        {"tsz": {**_CONTINUOUS, "offset_us": 500000.0}}, "channel 0"
-    )
-    assert parsed.offset_us == 500_000
-    assert type(parsed.offset_us) is int
-
-
-def test_parse_continuous_attrs_keeps_an_empty_provenance_object():
-    parsed = parse_continuous_attrs(
-        {"tsz": {**_CONTINUOUS, "provenance": {}}}, "channel 0"
-    )
-    assert parsed.provenance == {}
-
-
-def test_parse_continuous_attrs_ignores_unknown_keys():
-    attributes = {
-        "tsz": {**_CONTINUOUS, "label_names": 7, "montage": None},
-        "other": [1],
-    }
-    assert parse_continuous_attrs(attributes, "channel 0") == (
-        parse_continuous_attrs({"tsz": _CONTINUOUS}, "channel 0")
-    )
-
-
-@pytest.mark.parametrize(
-    ("key", "expectation"),
-    [
-        ("name", "a string"),
-        ("unit", "a string"),
-        ("rate_hz", "a finite number above 0"),
-    ],
-)
-def test_parse_continuous_attrs_rejects_a_missing_required_key(
-    key, expectation
-):
-    fields = {name: value for name, value in _CONTINUOUS.items() if name != key}
-    with pytest.raises(
-        ValueError, match=_missing("channel 0", key, expectation)
-    ):
-        parse_continuous_attrs({"tsz": fields}, "channel 0")
-
-
-@pytest.mark.parametrize(
-    ("key", "value", "expectation"),
-    [
-        ("name", 4, "a string"),
-        ("name", None, "a string"),
-        ("unit", ["uV"], "a string"),
-        ("id", 7, "a string"),
-        ("id", None, "a string"),
-        ("rate_hz", 0, "a finite number above 0"),
-        ("rate_hz", -512.0, "a finite number above 0"),
-        ("rate_hz", float("nan"), "a finite number above 0"),
-        ("rate_hz", float("inf"), "a finite number above 0"),
-        ("rate_hz", _HUGE, "a finite number above 0"),
-        ("rate_hz", "512", "a finite number above 0"),
-        ("rate_hz", True, "a finite number above 0"),
-        ("rate_hz", None, "a finite number above 0"),
-        ("offset_us", 1.5, _ANY_INTEGER),
-        ("offset_us", float("nan"), _ANY_INTEGER),
-        ("offset_us", float("inf"), _ANY_INTEGER),
-        ("offset_us", "0", _ANY_INTEGER),
-        ("offset_us", True, _ANY_INTEGER),
-        ("offset_us", False, _ANY_INTEGER),
-        ("offset_us", None, _ANY_INTEGER),
-        ("offset_us", TIME_LIMIT_US, _ANY_INTEGER),
-        ("offset_us", -TIME_LIMIT_US, _ANY_INTEGER),
-        ("offset_us", _INT64_MAX + 1, _ANY_INTEGER),
-        ("offset_us", -_INT64_MAX - 2, _ANY_INTEGER),
-        ("offset_us", float(_INT64_MAX + 1), _ANY_INTEGER),
-        ("offset_us", _HUGE, _ANY_INTEGER),
-        ("provenance", [1, 2], "an object"),
-        ("provenance", "acquire 4.1", "an object"),
-        ("provenance", True, "an object"),
-    ],
-)
-def test_parse_continuous_attrs_rejects_an_invalid_value(
-    key, value, expectation
-):
-    attributes = {"tsz": {**_CONTINUOUS, key: value}}
-    with pytest.raises(
-        ValueError, match=_invalid("channel 0", key, expectation, value)
-    ):
-        parse_continuous_attrs(attributes, "channel 0")
-
-
-def test_parse_continuous_attrs_rejects_a_group_without_tsz():
-    with pytest.raises(ValueError, match="channel 0: tsz is missing"):
-        parse_continuous_attrs({}, "channel 0")
-
-
-def test_parse_continuous_attrs_accepts_the_offsets_next_to_the_time_limit():
-    highest = parse_continuous_attrs(
-        {"tsz": {**_CONTINUOUS, "offset_us": TIME_LIMIT_US - 1}}, "channel 0"
-    )
-    assert highest.offset_us == TIME_LIMIT_US - 1
-    lowest = parse_continuous_attrs(
-        {"tsz": {**_CONTINUOUS, "offset_us": 1 - TIME_LIMIT_US}}, "channel 0"
-    )
-    assert lowest.offset_us == 1 - TIME_LIMIT_US
-
-
-def test_parse_continuous_attrs_accepts_a_negative_offset():
-    parsed = parse_continuous_attrs(
-        {"tsz": {**_CONTINUOUS, "offset_us": -32_000}}, "channel 0"
-    )
-    assert parsed.offset_us == -32_000
-
-
-def test_parse_continuous_attrs_rejects_an_offset_below_the_time_limit():
-    with pytest.raises(
-        ValueError,
-        match=r"channel 0: tsz.offset_us must be an integer from -\(2\^53 - 1\)",
-    ):
-        parse_continuous_attrs(
-            {"tsz": {**_CONTINUOUS, "offset_us": -TIME_LIMIT_US}}, "channel 0"
-        )
 
 
 @pytest.mark.parametrize("offset_us", [0, 16_000, -32_000])
@@ -971,7 +731,7 @@ def test_parse_waveform_attrs_rejects_an_array_without_tsz():
 @pytest.mark.parametrize(
     ("record", "field"),
     [
-        (ContinuousAttrs("LA4", None, "uV", 512.0, 0, None), "rate_hz"),
+        (ContinuousGroupAttrs(512.0, 0, ()), "rate_hz"),
         (EventAttrs("marks", None, None, None, None, None), "name"),
         (WaveformAttrs(31.25, 0), "event_sample"),
     ],
@@ -988,8 +748,14 @@ def test_parsers_read_the_attributes_of_a_reopened_bundle(tmp_path):
     continuous = create_group_with_attrs(
         root,
         "0",
-        continuous_channel_attrs(
-            "LA4", "N:channel:7f3a", 512.0, 500_000, "uV", {"software": "a 1"}
+        continuous_group_attrs(
+            512.0,
+            500_000,
+            [
+                GroupChannelAttrs(
+                    "LA4", "N:channel:7f3a", "uV", {"software": "a 1"}
+                )
+            ],
         ),
     )
     create_group_with_attrs(continuous, "1", level_group_attrs(7812.5))
@@ -1016,9 +782,15 @@ def test_parsers_read_the_attributes_of_a_reopened_bundle(tmp_path):
 
     assert parse_version(reopened.attrs) == FORMAT_VERSION
     assert parse_channel_kind(reopened["0"].attrs, "channel 0") == "continuous"
-    assert parse_continuous_attrs(reopened["0"].attrs, "channel 0") == (
-        ContinuousAttrs(
-            "LA4", "N:channel:7f3a", "uV", 512.0, 500_000, {"software": "a 1"}
+    assert parse_continuous_group_attrs(reopened["0"].attrs, "channel 0") == (
+        ContinuousGroupAttrs(
+            512.0,
+            500_000,
+            (
+                GroupChannelAttrs(
+                    "LA4", "N:channel:7f3a", "uV", {"software": "a 1"}
+                ),
+            ),
         )
     )
     assert (
@@ -1128,6 +900,18 @@ def test_parse_continuous_group_attrs_returns_an_integer_rate_as_a_float():
         {"tsz": {**_GROUP, "rate_hz": 30000}}, "group 0"
     )
     assert type(parsed.rate_hz) is float
+
+
+@pytest.mark.parametrize(
+    "offset_us", [TIME_LIMIT_US - 1, 1 - TIME_LIMIT_US, -32_000, 500000.0]
+)
+def test_parse_continuous_group_attrs_accepts_an_offset_inside_the_limit(
+    offset_us,
+):
+    parsed = parse_continuous_group_attrs(
+        {"tsz": {**_GROUP, "offset_us": offset_us}}, "group 0"
+    )
+    assert parsed.offset_us == offset_us
 
 
 def test_parse_continuous_group_attrs_ignores_unknown_keys():

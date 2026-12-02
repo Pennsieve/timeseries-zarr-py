@@ -40,29 +40,6 @@ _OBJECT_LIST = "a non-empty list of objects"
 
 
 @dataclass(frozen=True, slots=True)
-class ContinuousAttrs:
-    """Parsed tsz fields of a continuous channel group.
-
-    Attributes:
-        name: Channel name.
-        id: Channel id, or None when the group omits it.
-        unit: Unit of the samples.
-        rate_hz: Sample rate in hertz.
-        offset_us: Time of sample 0 in microseconds from the reference time.
-            May be negative.
-        provenance: Read-only provenance object, or None when the group omits
-            it.
-    """
-
-    name: str
-    id: str | None
-    unit: str
-    rate_hz: float
-    offset_us: int
-    provenance: Mapping[str, object] | None
-
-
-@dataclass(frozen=True, slots=True)
 class GroupChannelAttrs:
     """One channel object of a continuous group.
 
@@ -198,49 +175,6 @@ def check_provenance(provenance: object) -> None:
 def root_attrs() -> dict[str, object]:
     """Return the root group attributes: the format version under tsz."""
     return _tsz({"version": FORMAT_VERSION})
-
-
-def continuous_channel_attrs(
-    name: str,
-    id: str,
-    rate_hz: float,
-    offset_us: int,
-    unit: str,
-    provenance: dict[str, object] | None,
-) -> dict[str, object]:
-    """Return the channel-group attributes for one continuous channel.
-
-    Args:
-        name: Channel name.
-        id: Channel id.
-        rate_hz: Sample rate in hertz.
-        offset_us: Time of sample 0 in microseconds from the reference time.
-            May be negative.
-        unit: Unit of the samples.
-        provenance: JSON object written under provenance, or None to omit it.
-
-    Raises:
-        ValueError: If rate_hz is not finite and above 0, offset_us is outside
-            (-2^53, 2^53), or provenance is not a JSON object of finite
-            values.
-    """
-    if not math.isfinite(rate_hz) or rate_hz <= 0:
-        raise ValueError(
-            f"rate_hz must be finite and positive, got {rate_hz!r}"
-        )
-    check_time_us(offset_us, "offset_us")
-    check_provenance(provenance)
-    fields: dict[str, object] = {
-        "kind": "continuous",
-        "name": name,
-        "id": id,
-        "rate_hz": rate_hz,
-        "offset_us": offset_us,
-        "unit": unit,
-    }
-    if provenance is not None:
-        fields["provenance"] = provenance
-    return _tsz(fields)
 
 
 def continuous_group_attrs(
@@ -725,32 +659,6 @@ def parse_channel_kind(
             # The constant, unlike kind, carries the ChannelKind literal type.
             return known
     return None
-
-
-def parse_continuous_attrs(
-    attributes: Mapping[str, object], where: str
-) -> ContinuousAttrs:
-    """Return the tsz fields of a continuous channel group.
-
-    The offset_us field defaults to 0 and may be negative.
-
-    Args:
-        attributes: The zarr attributes of the channel group.
-        where: Node name for the error message.
-
-    Raises:
-        ValueError: If name, unit, or rate_hz is absent, or if a key holds a
-            value outside its type or range.
-    """
-    fields = tsz_fields(attributes, where)
-    return ContinuousAttrs(
-        name=_string(fields, "name", where),
-        id=_optional_string(fields, "id", where),
-        unit=_string(fields, "unit", where),
-        rate_hz=_positive_number(fields, "rate_hz", where),
-        offset_us=_time(fields, "offset_us", where, 0),
-        provenance=_optional_object(fields, "provenance", where),
-    )
 
 
 def parse_continuous_group_attrs(
