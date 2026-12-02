@@ -8,6 +8,7 @@ from zarr.storage import StorePath, WrapperStore
 
 from tests.conftest import (
     memory_store,
+    write_group_bundle,
     write_mixed_bundle,
     write_pair_bundle,
     write_runs_bundle,
@@ -442,7 +443,7 @@ def test_a_nested_consolidated_block_in_an_entry_is_ignored(bundle):
 
 def test_a_gap_in_the_channel_names_is_a_finding(bundle):
     rename(bundle, "2", "3")
-    assert_findings(validate_bundle(bundle), ("", "3.2", "0 through C - 1"))
+    assert_findings(validate_bundle(bundle), ("3", "3.2", "must be named 2"))
 
 
 def test_an_array_with_an_integer_name_is_a_finding(bundle):
@@ -1279,3 +1280,129 @@ def test_full_validation_reads_nothing_after_a_structural_failure(bundle):
     edit(bundle, "0/1/mean", top(data_type="float64"))
     findings = validate_bundle(bundle, full=True)
     assert_findings(findings, ("0/1/mean", "4.1", "data_type"))
+
+
+# Continuous groups.
+
+
+@pytest.fixture(scope="module")
+def group_source(tmp_path_factory):
+    path = tmp_path_factory.mktemp("group") / "bundle"
+    return write_group_bundle(path, channels=3)
+
+
+@pytest.fixture
+def group(group_source, tmp_path):
+    destination = tmp_path / "bundle"
+    shutil.copytree(group_source, destination)
+    return destination
+
+
+def test_a_bundle_of_groups_and_a_rank_1_channel_has_no_findings(tmp_path):
+    path = write_group_bundle(
+        tmp_path / "bundle", channels=3, with_runs=True, second=2, old_form=True
+    )
+    assert validate_bundle(path) == []
+
+
+def test_the_channels_column_of_an_event_counts_every_channel_of_a_group(
+    tmp_path,
+):
+    # Nine channels need 2 bytes. Counting the two channel groups gives 1.
+    path = write_group_bundle(
+        tmp_path / "bundle", channels=8, event_before=True
+    )
+    assert validate_bundle(path) == []
+
+
+def test_a_group_named_after_the_wrong_index_is_a_finding(group):
+    rename(group, "3", "4")
+    assert_findings(validate_bundle(group), ("4", "3.2", "must be named 3"))
+
+
+def test_a_group_that_starts_inside_the_channels_of_another_is_a_finding(group):
+    rename(group, "3", "2")
+    assert_findings(validate_bundle(group), ("2", "3.2", "must be named 3"))
+
+
+def test_a_first_group_that_is_not_named_0_is_a_finding(group):
+    rename(group, "0", "1")
+    assert_contains(validate_bundle(group), "1", "3.2", "must be named 0")
+
+
+def test_channels_that_do_not_match_the_columns_of_raw_are_findings(group):
+    objects = [{"name": f"c{k}", "unit": "uV"} for k in range(2)]
+    edit(group, "0", tsz(channels=objects))
+    findings = validate_bundle(group)
+    assert_contains(findings, "0/raw", "4.1", "must be (*, 2)")
+    assert_contains(findings, "0/1/minmax", "4.1", "must be (*, 2, 2)")
+    assert_contains(findings, "0/1/count", "4.1", "must be (*, 2)")
+    assert_contains(findings, "3", "3.2", "must be named 2")
+
+
+@pytest.mark.parametrize("channels", [[], "a"])
+def test_channels_that_are_not_a_non_empty_array_are_a_finding(group, channels):
+    edit(group, "0", tsz(channels=channels))
+    assert_contains(
+        validate_bundle(group), "0", "6.3", "non-empty array of objects"
+    )
+
+
+@pytest.mark.parametrize(
+    ("channel", "fragment"),
+    [
+        ({"unit": "uV"}, "tsz.channels[1].name is required"),
+        ({"name": 5, "unit": "uV"}, "tsz.channels[1].name must be a string"),
+        ({"name": "a"}, "tsz.channels[1].unit is required"),
+        ({"name": "a", "unit": 3}, "tsz.channels[1].unit must be a string"),
+        (
+            {"name": "a", "unit": "uV", "id": 3},
+            "tsz.channels[1].id must be a string",
+        ),
+        (
+            {"name": "a", "unit": "uV", "provenance": [1]},
+            "tsz.channels[1].provenance must be an object",
+        ),
+        ("a", "tsz.channels[1] must be an object"),
+    ],
+)
+def test_a_bad_channel_object_is_a_finding(group, channel, fragment):
+    objects = [
+        {"name": "g0", "unit": "uV"},
+        channel,
+        {"name": "g2", "unit": "uV"},
+    ]
+    edit(group, "0", tsz(channels=objects))
+    assert_findings(validate_bundle(group), ("0", "6.3", fragment))
+
+
+def test_a_group_without_rate_hz_is_a_finding(group):
+    edit(group, "0", tsz(rate_hz=None))
+    assert_findings(validate_bundle(group), ("0", "6.3", "tsz.rate_hz must be"))
+
+
+def test_a_rank_1_raw_in_a_group_is_a_finding(group):
+    edit(group, "0/raw", top(shape=[1001]))
+    assert_contains(validate_bundle(group), "0/raw", "4.1", "must be (*, 3)")
+
+
+@pytest.mark.parametrize(
+    ("member", "shape", "fragment"),
+    [
+        ("minmax", [251, 2, 2], "must be (251, 3, 2)"),
+        ("minmax", [251, 2], "must be (251, 3, 2)"),
+        ("mean", [251, 2], "must be (251, 3)"),
+        ("var", [251], "must be (251, 3)"),
+        ("count", [251, 4], "must be (251, 3)"),
+    ],
+)
+def test_a_level_member_with_the_wrong_columns_is_a_finding(
+    group, member, shape, fragment
+):
+    edit(group, f"0/1/{member}", top(shape=shape))
+    assert_findings(validate_bundle(group), (f"0/1/{member}", "4.1", fragment))
+
+
+def test_a_group_with_a_name_attribute_still_validates(group):
+    edit(group, "0", tsz(name="extra", unit="uV"))
+    assert validate_bundle(group) == []

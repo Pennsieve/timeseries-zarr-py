@@ -355,15 +355,37 @@ class _Validation:
                 "3.2",
                 "an array has an integer name; only a channel group may",
             )
-        if groups != [str(index) for index in range(len(groups))]:
-            self.add(
-                "",
-                "3.2",
-                f"the channel groups are named {groups}; they must be "
-                "named 0 through C - 1",
-            )
+        widths = {name: self.channel_width(name) for name in groups}
+        expected = 0
         for name in groups:
-            self.check_channel(name, len(groups))
+            if int(name) != expected:
+                self.add(
+                    name,
+                    "3.2",
+                    f"the channel group is named {name} but must be named "
+                    f"{expected}, the index after the channels of the group "
+                    "before it",
+                )
+            expected = int(name) + widths[name]
+        total = sum(widths.values())
+        for name in groups:
+            self.check_channel(name, total)
+
+    def channel_width(self, path: str) -> int:
+        """Return the number of channels of a channel group.
+
+        A continuous group holds one channel for each entry of its channels
+        attribute when that is a non-empty list. Any other group holds one.
+        """
+        attributes = self.nodes[path].get("attributes", {})
+        fields = (
+            attributes.get(TSZ_KEY) if isinstance(attributes, dict) else None
+        )
+        if isinstance(fields, dict) and fields.get("kind") == "continuous":
+            channels = fields.get("channels")
+            if isinstance(channels, list) and channels:
+                return len(channels)
+        return 1
 
     def string_attribute(
         self,
@@ -404,10 +426,13 @@ class _Validation:
                 f'tsz.kind must be "continuous" or "event", got {kind!r}',
             )
             return
-        self.check_common_attributes(path, fields)
-        if kind == "continuous":
+        if kind == "continuous" and "channels" in fields:
+            self.check_continuous_group(path, fields)
+        elif kind == "continuous":
+            self.check_common_attributes(path, fields)
             self.check_continuous(path, fields)
         else:
+            self.check_common_attributes(path, fields)
             self.check_event(path, fields, channel_count)
 
     # Arrays.
@@ -499,12 +524,74 @@ class _Validation:
     # Continuous channels.
 
     def check_continuous(self, path: str, fields: Mapping[str, Any]) -> None:
-        """Check a continuous channel group (section 4)."""
+        """Check a continuous channel group in the rank-1 form (section 4)."""
         self.string_attribute(path, fields, "unit", required=True)
+        self.check_continuous_arrays(path, fields, ())
+
+    def check_continuous_group(
+        self, path: str, fields: Mapping[str, Any]
+    ) -> None:
+        """Check a continuous group of channels (sections 4 and 6.3)."""
+        width = self.check_channel_objects(path, fields)
+        self.check_continuous_arrays(path, fields, (width,))
+
+    def check_channel_objects(
+        self, path: str, fields: Mapping[str, Any]
+    ) -> int | None:
+        """Check the channel objects of a group and return their number.
+
+        Returns:
+            The length of channels, or None when it is not a non-empty list.
+        """
+        channels = fields.get("channels")
+        if not isinstance(channels, list) or not channels:
+            self.add(
+                path,
+                "6.3",
+                "tsz.channels must be a non-empty array of objects, got "
+                f"{channels!r}",
+            )
+            return None
+        for position, channel in enumerate(channels):
+            where = f"tsz.channels[{position}]"
+            if not isinstance(channel, dict):
+                self.add(path, "6.3", f"{where} must be an object")
+                continue
+            for key, required in (
+                ("name", True),
+                ("unit", True),
+                ("id", False),
+            ):
+                if key not in channel:
+                    if required:
+                        self.add(path, "6.3", f"{where}.{key} is required")
+                elif not isinstance(channel[key], str):
+                    self.add(path, "6.3", f"{where}.{key} must be a string")
+            if "provenance" in channel and not isinstance(
+                channel["provenance"], dict
+            ):
+                self.add(path, "6.3", f"{where}.provenance must be an object")
+        return len(channels)
+
+    def check_continuous_arrays(
+        self,
+        path: str,
+        fields: Mapping[str, Any],
+        across: tuple[int | None, ...],
+    ) -> None:
+        """Check the rate, offset, raw, runs, and levels of a continuous group.
+
+        Args:
+            path: The path of the group.
+            fields: The tsz object of the group.
+            across: The channel axis of raw and the level members, which is
+                empty for the rank-1 form and holds the number of channels, or
+                None when it is unknown, for a group of channels.
+        """
         rate = self.rate_attribute(path, fields)
         offset = self.offset_attribute(path, fields, "offset_us")
         raw = self.member(
-            path, RAW_KEY, _FLOAT32, (None,), "4.1", required=True
+            path, RAW_KEY, _FLOAT32, (None, *across), "4.1", required=True
         )
         samples = None if raw is None else raw.shape[0]
         if rate is not None and offset is not None and samples:
@@ -517,8 +604,8 @@ class _Validation:
                     "outside (-2^53, 2^53)",
                 )
         table = self.check_runs(path, rate, offset, samples)
-        levels = self.check_levels(path, rate, samples)
-        if self.full and raw is not None and samples is not None:
+        levels = self.check_levels(path, rate, samples, across)
+        if self.full and raw is not None and samples is not None and not across:
             self.full_continuous(path, table, levels)
 
     def rate_attribute(
@@ -616,9 +703,20 @@ class _Validation:
         return True
 
     def check_levels(
-        self, path: str, rate: float | None, samples: int | None
+        self,
+        path: str,
+        rate: float | None,
+        samples: int | None,
+        across: tuple[int | None, ...] = (),
     ) -> list[LevelArrays]:
         """Check the level groups of a continuous channel (section 4.3).
+
+        Args:
+            path: The path of the channel group.
+            rate: The sample rate, or None when it is invalid.
+            samples: The number of samples, or None when raw is invalid.
+            across: The channel axis of the members, as in
+                check_continuous_arrays.
 
         Returns:
             The arrays of each level whose members are all valid.
@@ -651,9 +749,11 @@ class _Validation:
             width = self.check_level_attributes(level_path, rate, previous)
             previous = width
             if width is None or samples is None:
-                self.check_level_members(level_path, None)
+                self.check_level_members(level_path, None, across)
                 continue
-            members = self.check_level_members(level_path, -(-samples // width))
+            members = self.check_level_members(
+                level_path, -(-samples // width), across
+            )
             if members is not None and self.full:
                 level = self.level_arrays(level_path, width, members)
                 if level is not None:
@@ -712,9 +812,18 @@ class _Validation:
         return width
 
     def check_level_members(
-        self, path: str, bins: int | None
+        self,
+        path: str,
+        bins: int | None,
+        across: tuple[int | None, ...] = (),
     ) -> dict[str, ArrayLayout] | None:
         """Check the members of a continuous level.
+
+        Args:
+            path: The path of the level group.
+            bins: The number of rows of every member, or None when unknown.
+            across: The channel axis of the members, as in
+                check_continuous_arrays.
 
         Returns:
             The layouts of the members, or None when one is invalid.
@@ -724,15 +833,24 @@ class _Validation:
                 path,
                 MINMAX_KEY,
                 _FLOAT32,
-                (bins, ENVELOPE_PAIR_SIZE),
+                (bins, *across, ENVELOPE_PAIR_SIZE),
                 "4.1",
                 required=True,
             ),
             COUNT_KEY: self.member(
-                path, COUNT_KEY, _UINT32, (bins,), "4.1", required=True
+                path,
+                COUNT_KEY,
+                _UINT32,
+                (bins, *across),
+                "4.1",
+                required=True,
             ),
-            MEAN_KEY: self.member(path, MEAN_KEY, _FLOAT32, (bins,), "4.1"),
-            VAR_KEY: self.member(path, VAR_KEY, _FLOAT32, (bins,), "4.1"),
+            MEAN_KEY: self.member(
+                path, MEAN_KEY, _FLOAT32, (bins, *across), "4.1"
+            ),
+            VAR_KEY: self.member(
+                path, VAR_KEY, _FLOAT32, (bins, *across), "4.1"
+            ),
         }
         rows = {layout.shape[0] for layout in members.values() if layout}
         if len(rows) > 1:
@@ -740,6 +858,15 @@ class _Validation:
                 path,
                 "8.3",
                 "the members of the level have different numbers of rows",
+            )
+        columns = {
+            layout.shape[1] for layout in members.values() if layout and across
+        }
+        if len(columns) > 1:
+            self.add(
+                path,
+                "8.3",
+                "the members of the level have different numbers of columns",
             )
         valid = {name: layout for name, layout in members.items() if layout}
         broken = any(
@@ -750,6 +877,7 @@ class _Validation:
         if (
             broken
             or len(rows) > 1
+            or len(columns) > 1
             or bins is None
             or not required <= set(valid)
         ):
