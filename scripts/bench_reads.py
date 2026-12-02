@@ -1,15 +1,20 @@
-"""Time reads of a 64-channel bundle and the numcodecs Zstd decode.
+"""Time reads of a 64-channel bundle in both layouts and the Zstd decode.
 
-The script writes a bundle to a temporary directory, then reports the median
-time of Bundle.stack over the whole length and over 2000 samples at several
-max_workers values, and of one-channel reads. It also times numcodecs Zstd
-decode alone, to find out whether decode releases the GIL and whether decode
-writes into a slice of a larger array without a copy.
+The script writes the bundle once in the channel layout and once in the time
+layout. For each it reports the write time, the stored bytes against the
+float32 size of the samples, the median time to open the bundle, the time of
+one-channel reads, and the time of Bundle.stack over the whole length and over
+2000 samples at several max_workers values. It then times numcodecs Zstd decode
+alone, to find out whether decode releases the GIL and whether decode writes
+into a slice of a larger array without a copy.
 
-Run it with `venv/bin/python scripts/bench_reads.py`. Every time is in
-milliseconds and is the median of the repeats after one warm-up call.
+Run it with `venv/bin/python scripts/bench_reads.py`. The option `--keep DIR`
+writes the bundles to DIR/channel.zarr and DIR/time.zarr and leaves them there.
+Every time is in milliseconds and is the median of the repeats after one
+warm-up call.
 """
 
+import argparse
 import os
 import statistics
 import tempfile
@@ -27,6 +32,7 @@ import numpy.typing as npt
 from numcodecs.zstd import Zstd
 
 import timeseries_zarr as tsz
+from timeseries_zarr.types import Layout
 
 CHANNEL_COUNT = 64
 SAMPLE_COUNT = 300_000
@@ -39,6 +45,9 @@ QUANTUM_UV = 0.25
 STACK_WORKERS = (1, 8, 32)
 DECODE_THREADS = (1, 32)
 CHUNK_SAMPLES = 8192
+LAYOUTS: tuple[Layout, ...] = ("channel", "time")
+OPEN_REPEATS = 15
+FLOAT32_BYTES = 4
 ZSTD_LEVEL = 5
 GIL_SPEEDUP_MINIMUM = 2.0
 GIL_CORE_MINIMUM = 8
@@ -130,6 +139,40 @@ def median_ms(call: Callable[[], object], repeats: int) -> float:
 def sample_to_us(sample: int) -> int:
     """Return the time of a sample index in microseconds."""
     return round(sample * MICROSECONDS_PER_SECOND / RATE_HZ)
+
+
+def stored_bytes(directory: Path) -> int:
+    """Return the total size of the files under directory in bytes."""
+    return sum(
+        path.stat().st_size for path in directory.rglob("*") if path.is_file()
+    )
+
+
+def report_size(output_path: Path) -> None:
+    """Print the stored bytes of the bundle and of its raw array.
+
+    Args:
+        output_path: The bundle directory.
+    """
+    float32_bytes = SAMPLE_COUNT * CHANNEL_COUNT * FLOAT32_BYTES
+    total = stored_bytes(output_path)
+    raw = stored_bytes(output_path / "0" / "raw")
+    print(f"stored bytes: {total} ({total / float32_bytes:.3f}x float32)")
+    print(f"stored bytes of raw: {raw} ({raw / float32_bytes:.3f}x float32)")
+
+
+def bench_open(output_path: Path) -> None:
+    """Print the median time to open and close the bundle.
+
+    Args:
+        output_path: The bundle directory.
+    """
+
+    def open_once() -> None:
+        with tsz.open_bundle(output_path):
+            pass
+
+    print(f"open_bundle: {median_ms(open_once, OPEN_REPEATS):.2f} ms")
 
 
 def bench_stack(bundle: tsz.Bundle) -> None:
@@ -308,26 +351,52 @@ def bench_decode_out(codec: Zstd, encoded: list[bytes]) -> None:
     print(f"copy cost over {count} chunks: {copy_ms - out_ms:.2f} ms")
 
 
+def bench_layout(
+    layout: Layout, data: npt.NDArray[np.float32], output_path: Path
+) -> None:
+    """Write the bundle in one layout and print every timing.
+
+    Args:
+        layout: The layout to write.
+        data: Samples as (samples, channels).
+        output_path: Where to write the bundle.
+    """
+    print(f"layout {layout}")
+    begin = time.perf_counter()
+    tsz.write_bundle(
+        [BenchSource(data)],
+        [],
+        output_path=output_path,
+        opts=tsz.WriteOpts(write_var=True, layout=layout),
+    )
+    print(f"write_bundle: {(time.perf_counter() - begin) * 1000.0:.0f} ms")
+    report_size(output_path)
+    bench_open(output_path)
+    with tsz.open_bundle(output_path) as bundle:
+        bench_stack(bundle)
+        bench_channel(bundle)
+
+
 def main() -> None:
-    """Write the bundle, then print every timing."""
+    """Write the bundle in each layout, then print every timing."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--keep",
+        type=Path,
+        default=None,
+        help="write the bundles to this directory and keep them",
+    )
+    keep: Path | None = parser.parse_args().keep
     print(f"timeseries-zarr {tsz.__version__}")
     print(
         f"bundle: {CHANNEL_COUNT} channels, {SAMPLE_COUNT} samples, write_var"
     )
     data = make_data()
     with tempfile.TemporaryDirectory() as directory:
-        output_path = Path(directory) / "bench.zarr"
-        begin = time.perf_counter()
-        tsz.write_bundle(
-            [BenchSource(data)],
-            [],
-            output_path=output_path,
-            opts=tsz.WriteOpts(write_var=True),
-        )
-        print(f"write_bundle: {(time.perf_counter() - begin) * 1000.0:.0f} ms")
-        with tsz.open_bundle(output_path) as bundle:
-            bench_stack(bundle)
-            bench_channel(bundle)
+        root = keep if keep is not None else Path(directory)
+        root.mkdir(parents=True, exist_ok=True)
+        for layout in LAYOUTS:
+            bench_layout(layout, data, root / f"{layout}.zarr")
     bench_decode(data)
 
 
