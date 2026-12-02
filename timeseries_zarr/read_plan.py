@@ -4,6 +4,7 @@ The functions here take the index of a shard and name the ranges to fetch. They
 touch no store and import no zarr.
 """
 
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 import numpy as np
@@ -125,6 +126,43 @@ def plan_shard(
         ),
         missing,
     )
+
+
+def nearest_shards(
+    wanted: Collection[int],
+    total: int,
+    limit: int,
+    cached: Callable[[int], bool],
+) -> list[int]:
+    """Return the shards next to the wanted ones, nearest first.
+
+    The search starts at the shard after the last wanted shard and the shard
+    before the first, and moves outward on both sides. A shard that is
+    wanted, or that cached reports, is skipped.
+
+    Args:
+        wanted: The numbers of the shards that the read needs, in the order
+            of the shard grid.
+        total: The number of shards of the array.
+        limit: The most shards to return.
+        cached: Whether the index of a shard number is already held.
+    """
+    if limit <= 0 or not wanted:
+        return []
+    low, high = min(wanted) - 1, max(wanted) + 1
+    taken: list[int] = []
+    while len(taken) < limit and (low >= 0 or high < total):
+        for number in (high, low):
+            if (
+                len(taken) < limit
+                and 0 <= number < total
+                and number not in wanted
+                and not cached(number)
+            ):
+                taken.append(number)
+        high += 1
+        low -= 1
+    return taken
 
 
 def _merge(

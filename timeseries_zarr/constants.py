@@ -98,6 +98,13 @@ RANGE_MAX_BYTES: Final = 8 * 2**20
 A single chunk above this size is still read as one range.
 """
 
+SHARD_INDEX_PREFETCH_BYTES: Final = 512 * 2**10
+"""Most bytes of neighbor shard indexes that one array adds to a cold read.
+
+A read that fetches a cold shard index also fetches the indexes of the nearest
+shards of the same array that the cache lacks, up to this many bytes.
+"""
+
 MIN_DECIMATION_FACTOR: Final = 2
 """Smallest ratio of the bin widths of consecutive levels."""
 

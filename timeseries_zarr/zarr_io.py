@@ -2,7 +2,7 @@
 
 import asyncio
 import operator
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -27,9 +27,12 @@ from zarr.core.sync import sync
 from zarr.storage import FsspecStore, LocalStore, StorePath, WrapperStore
 from zarr.storage._common import make_store_path
 
-from timeseries_zarr.constants import SHARD_INDEX_CACHE_BYTES
+from timeseries_zarr.constants import (
+    SHARD_INDEX_CACHE_BYTES,
+    SHARD_INDEX_PREFETCH_BYTES,
+)
 from timeseries_zarr.extras import missing_extra_message
-from timeseries_zarr.read_plan import ShardPlan, plan_shard
+from timeseries_zarr.read_plan import ShardPlan, nearest_shards, plan_shard
 from timeseries_zarr.shard_read import (
     ShardCoordinates,
     ShardIndex,
@@ -1413,7 +1416,11 @@ async def _load_shards(
     """Return the index of every shard that the jobs touch.
 
     A shard object that is absent maps to None. Each cold shard takes one
-    request, and the requests run together.
+    request, and the requests run together. The same round also fetches the
+    indexes of the nearest uncached shards of each array that has a cold
+    shard, up to SHARD_INDEX_PREFETCH_BYTES of indexes for each array. A
+    shard that fails to fetch or parse in this way is left for the read that
+    needs it.
     """
     loaded: dict[_ShardKey, _LoadedShard | None] = {}
     cold: dict[_ShardKey, tuple[ReadLayout, _ShardRun, StorePath]] = {}
@@ -1430,14 +1437,96 @@ async def _load_shards(
             layout.column_slots,
         ):
             whole.add(key)
-    results = await asyncio.gather(
-        *(
-            _load_shard(layout, run, path, key in whole)
-            for key, (layout, run, path) in cold.items()
-        )
+    neighbors = _neighbor_jobs(cold.values())
+    results, _ = await asyncio.gather(
+        asyncio.gather(
+            *(
+                _load_shard(layout, run.shard, path, key in whole)
+                for key, (layout, run, path) in cold.items()
+            )
+        ),
+        asyncio.gather(
+            *(
+                _prefetch_shard(layout, shard, path)
+                for layout, shard, path in neighbors
+            )
+        ),
     )
     loaded.update(zip(cold, results, strict=True))
     return loaded
+
+
+def _shard_grid(layout: ReadLayout) -> tuple[int, int]:
+    """Return the shards along axis 0 and along axis 1 of an array."""
+    shard_rows = layout.chunk_rows * layout.chunks_per_shard
+    row_shards = -(-layout.length // shard_rows)
+    if not layout.channel_axis:
+        return row_shards, 1
+    chunk_columns = -(-layout.columns // layout.chunk_columns)
+    return row_shards, -(-chunk_columns // layout.column_slots)
+
+
+def _neighbor_jobs(
+    cold: Iterable[tuple[ReadLayout, _ShardRun, StorePath]],
+) -> list[tuple[ReadLayout, ShardCoordinates, StorePath]]:
+    """Return the uncached shards whose indexes ride along with a cold round.
+
+    The shards of an array are numbered row-major. Each array that has a cold
+    shard adds the nearest uncached shards, up to SHARD_INDEX_PREFETCH_BYTES
+    of indexes.
+    """
+    wanted: dict[tuple[int, str], set[int]] = {}
+    arrays: dict[tuple[int, str], tuple[ReadLayout, StorePath]] = {}
+    for layout, run, path in cold:
+        key = (id(path.store), layout.path)
+        arrays.setdefault(key, (layout, path))
+        _, column_shards = _shard_grid(layout)
+        column = run.shard[1] if layout.channel_axis else 0
+        wanted.setdefault(key, set()).add(run.shard[0] * column_shards + column)
+    return [
+        (layout, shard, layout.shard_path(shard))
+        for key, (layout, path) in arrays.items()
+        for shard in _neighbor_shards(layout, path, wanted[key])
+    ]
+
+
+def _neighbor_shards(
+    layout: ReadLayout, path: StorePath, wanted: set[int]
+) -> list[ShardCoordinates]:
+    """Return the nearest uncached shards of one array, nearest first."""
+    row_shards, column_shards = _shard_grid(layout)
+
+    def coordinates(number: int) -> ShardCoordinates:
+        row, column = divmod(number, column_shards)
+        return (row, column) if layout.channel_axis else (row,)
+
+    def cached(number: int) -> bool:
+        index = _SHARD_INDEXES.get(path.store, layout.path, coordinates(number))
+        return index is not None
+
+    entries = layout.chunks_per_shard * layout.column_slots
+    index_bytes = _INDEX_ENTRY_BYTES * entries + _INDEX_CHECKSUM_BYTES
+    numbers = nearest_shards(
+        wanted,
+        row_shards * column_shards,
+        SHARD_INDEX_PREFETCH_BYTES // index_bytes,
+        cached,
+    )
+    return [coordinates(number) for number in numbers]
+
+
+async def _prefetch_shard(
+    layout: ReadLayout, shard: ShardCoordinates, path: StorePath
+) -> None:
+    """Cache the index of a shard that no read has asked for yet.
+
+    A shard that is absent, unreadable, or corrupt stays uncached. The read
+    that needs it reports the error.
+    """
+    try:
+        await _load_shard(layout, shard, path, whole=False)
+    except Exception:  # noqa: BLE001
+        return
 
 
 async def _fetch_pieces(
@@ -1474,7 +1563,7 @@ async def _fetch_pieces(
 
 
 async def _load_shard(
-    layout: ReadLayout, run: _ShardRun, path: StorePath, whole: bool
+    layout: ReadLayout, shard: ShardCoordinates, path: StorePath, whole: bool
 ) -> _LoadedShard | None:
     """Fetch the index of one shard, or the whole shard object.
 
@@ -1496,8 +1585,8 @@ async def _load_shard(
         if fetched is None:
             return None
         table = fetched.as_numpy_array()
-    index = parse_index(table, entries, layout.path, run.shard)
-    _SHARD_INDEXES.put(path.store, layout.path, run.shard, index)
+    index = parse_index(table, entries, layout.path, shard)
+    _SHARD_INDEXES.put(path.store, layout.path, shard, index)
     return _LoadedShard(index, data)
 
 

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from timeseries_zarr.read_plan import plan_shard
+from timeseries_zarr.read_plan import nearest_shards, plan_shard
 
 MISSING = 2**64 - 1
 
@@ -173,3 +173,29 @@ def test_plan_shard_rejects_an_index_that_does_not_divide_into_rows():
     index = slot_major_index(slots=3, columns=1)
     with pytest.raises(ValueError, match="does not divide"):
         plan_shard(index, 2, (0, 1), (0, 1))
+
+
+def never(number):
+    return False
+
+
+def test_nearest_shards_alternate_outward_from_the_wanted_span():
+    assert nearest_shards({5}, 20, 4, never) == [6, 4, 7, 3]
+
+
+def test_nearest_shards_skip_a_cached_shard_and_keep_the_count():
+    assert nearest_shards({5}, 20, 3, lambda number: number == 6) == [4, 7, 3]
+
+
+def test_nearest_shards_stop_at_the_edges_of_the_grid():
+    assert nearest_shards({0}, 4, 10, never) == [1, 2, 3]
+    assert nearest_shards({3}, 4, 10, never) == [2, 1, 0]
+
+
+def test_nearest_shards_surround_every_wanted_shard():
+    assert nearest_shards({4, 6}, 20, 3, never) == [7, 3, 8]
+
+
+def test_nearest_shards_return_nothing_for_no_budget_or_no_request():
+    assert nearest_shards({5}, 20, 0, never) == []
+    assert nearest_shards(set(), 20, 3, never) == []

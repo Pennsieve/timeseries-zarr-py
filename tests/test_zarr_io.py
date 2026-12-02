@@ -73,6 +73,12 @@ from timeseries_zarr.zarr_io import (
 )
 
 
+@pytest.fixture(autouse=True)
+def no_index_prefetch(monkeypatch):
+    """Keep the request counts of the tests below to the shards they name."""
+    monkeypatch.setattr(zarr_io, "SHARD_INDEX_PREFETCH_BYTES", 0)
+
+
 def test_open_group_creates_when_absent(tmp_path):
     path = tmp_path / "bundle"
     assert not path.exists()
@@ -3551,3 +3557,80 @@ def test_fetch_rows_names_the_array_and_shard_of_a_corrupt_channel_index(
     path.write_bytes(bytes(data))
     with pytest.raises(ValueError, match=r"shard 1/3 of array raw"):
         fetch_rows([(ChannelArray(array, 3), SHARD_ROWS, SHARD_ROWS + 10)])
+
+
+@pytest.mark.parametrize("make_store", STORE_KINDS)
+def test_a_cold_read_also_fetches_the_indexes_of_neighbor_shards(
+    make_store, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(zarr_io, "SHARD_INDEX_PREFETCH_BYTES", 2 * INDEX_BYTES)
+    store, array = counting_array(make_store, tmp_path)
+    read_rows(array, 10, 20)
+    assert sorted(store.reads) == [
+        "raw/c/0",
+        "raw/c/0",
+        "raw/c/1",
+        "raw/c/2",
+    ]
+
+
+@pytest.mark.parametrize("make_store", STORE_KINDS)
+def test_a_read_of_a_prefetched_neighbor_fetches_only_its_data(
+    make_store, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(zarr_io, "SHARD_INDEX_PREFETCH_BYTES", INDEX_BYTES)
+    store, array = counting_array(make_store, tmp_path)
+    read_rows(array, 10, 20)
+    store.reset()
+    rows = read_rows(array, SHARD_ROWS + 10, SHARD_ROWS + 20)
+    assert store.reads == ["raw/c/1"]
+    assert_same(rows, zarr_rows(array, SHARD_ROWS + 10, SHARD_ROWS + 20))
+
+
+@pytest.mark.parametrize("make_store", STORE_KINDS)
+def test_prefetch_takes_the_nearest_shards_first(
+    make_store, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(zarr_io, "SHARD_INDEX_PREFETCH_BYTES", 2 * INDEX_BYTES)
+    store, array = counting_array(make_store, tmp_path)
+    read_rows(array, SHARD_ROWS + 10, SHARD_ROWS + 20)
+    assert sorted(store.reads) == [
+        "raw/c/0",
+        "raw/c/1",
+        "raw/c/1",
+        "raw/c/2",
+    ]
+
+
+@pytest.mark.parametrize("make_store", STORE_KINDS)
+def test_prefetch_takes_the_neighbors_on_both_sides_of_a_shard(
+    make_store, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(zarr_io, "SHARD_INDEX_PREFETCH_BYTES", 3 * INDEX_BYTES)
+    store, array = counting_array(make_store, tmp_path)
+    read_rows(array, SHARD_ROWS + 10, SHARD_ROWS + 20)
+    store.reset()
+    read_rows(array, 10, 20)
+    read_rows(array, 3 * SHARD_ROWS + 10, 3 * SHARD_ROWS + 20)
+    assert store.reads == ["raw/c/0", "raw/c/3"]
+
+
+@pytest.mark.parametrize("make_store", STORE_KINDS)
+def test_prefetch_budget_of_less_than_an_index_fetches_no_neighbor(
+    make_store, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(zarr_io, "SHARD_INDEX_PREFETCH_BYTES", INDEX_BYTES - 1)
+    store, array = counting_array(make_store, tmp_path)
+    read_rows(array, 10, 20)
+    assert store.reads == ["raw/c/0", "raw/c/0"]
+
+
+def test_prefetch_neighbors_in_the_channel_grid_of_a_group(
+    group_store, monkeypatch
+):
+    monkeypatch.setattr(zarr_io, "SHARD_INDEX_PREFETCH_BYTES", 2 * INDEX_BYTES)
+    store, array = group_store
+    channel = ChannelArray(array, 2)
+    channel[10]
+    keys = sorted({key for key, _ in store.calls})
+    assert keys == ["raw/c/0/1", "raw/c/0/2", "raw/c/0/3"]
