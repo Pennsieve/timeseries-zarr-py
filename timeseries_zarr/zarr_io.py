@@ -1949,9 +1949,9 @@ def read_into(
     that fills whole contiguous rows of an out decodes into it. Any other
     chunk decodes into scratch memory and the rows that the read needs are
     copied from there, in one copy for all channels of the chunk when a
-    request has a rows_block. A chunk or shard object that is absent takes the fill
-    value of its array. An array with no layout from read_layout reads through
-    zarr.
+    request has a rows_block. A chunk or shard object that is absent takes the
+    fill value of its array. An array with no layout from read_layout reads
+    through zarr.
 
     Args:
         reads: The requests to read.
