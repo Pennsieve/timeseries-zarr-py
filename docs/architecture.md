@@ -150,9 +150,10 @@ A converter calls `write_bundle` with its sources, a `WriteOpts`, and an optiona
 ## Read path
 
 `read_bundle.py` opens a bundle. `open_bundle` opens the root group through
-`zarr_io.py`, and `parse_bundle` builds every channel record from the consolidated
-metadata in the root `zarr.json`. `read_recording.py` parses `recording.json` into a
-`Recording`.
+`zarr_io.py`, which fetches the root `zarr.json` and `recording.json` in one
+store call and never calls `zarr.open_group`. `parse_bundle` builds every
+channel record from the consolidated metadata in the root `zarr.json`.
+`read_recording.py` parses `recording.json` into a `Recording`.
 
 `read_continuous.py` and `read_event.py` each parse one kind of channel group and hold
 the window reads of that kind. `windows.py` maps a time window to a range of samples
@@ -198,9 +199,9 @@ most `READ_BATCH_BYTES`. Each task fetches its ranges and decodes their chunks
 into the arrays. The tasks run on the pool of `read_pool.py`, which has
 `READ_WORKERS` threads. A read of one task has no other task beside it, so a
 range of at least `SPLIT_DECODE_CHUNKS` chunks decodes in up to
-`SPLIT_DECODE_GROUPS` groups at once. `read_rows` and `read_columns` read through the same
-tasks, and `stack_channels` calls `read_into` with `max_workers` as the number
-of tasks in flight.
+`SPLIT_DECODE_GROUPS` groups at once. `read_rows` and `read_columns` read
+through the same tasks, and `stack_channels` calls `read_into` with
+`max_workers` as the number of tasks in flight.
 
 ## Validation
 

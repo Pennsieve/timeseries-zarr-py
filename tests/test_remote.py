@@ -398,11 +398,16 @@ class _CountingFileSystem(LocalFileSystem):
             self._inside = False
 
 
-def _counting_bundle(path):
-    """Open the bundle at path through a synchronous counting filesystem."""
+def _counting_store(path):
+    """Return a store over a counting filesystem, and the filesystem."""
     filesystem = _CountingFileSystem()
     wrapper = AsyncFileSystemWrapper(filesystem, asynchronous=True)
-    store = FsspecStore(wrapper, path=str(path), read_only=True)
+    return FsspecStore(wrapper, path=str(path), read_only=True), filesystem
+
+
+def _counting_bundle(path):
+    """Open the bundle at path through a synchronous counting filesystem."""
+    store, filesystem = _counting_store(path)
     bundle = open_bundle(store)
     filesystem.calls.clear()
     return bundle, filesystem
@@ -463,7 +468,31 @@ def test_an_asynchronous_filesystem_makes_one_call_for_each_round(
 
     monkeypatch.setattr(HTTPFileSystem, "_cat_ranges", counting)
     bundle = open_bundle(_server_url(http_server, pair_bundle.name))
+    calls.clear()
     values = bundle.stack([0, 1], 0, 1_000_000)
     assert len(calls) == 2
     on_disk = open_bundle(pair_bundle).stack([0, 1], 0, 1_000_000)
     np.testing.assert_array_equal(values.values, on_disk.values)
+
+
+def test_an_open_makes_one_filesystem_call_for_both_root_objects(mixed_bundle):
+    store, filesystem = _counting_store(mixed_bundle)
+    bundle = open_bundle(store)
+    assert filesystem.calls == ["cat_ranges"]
+    assert bundle.recording is not None
+
+
+def test_an_asynchronous_filesystem_opens_with_one_call_for_both_root_objects(
+    http_server, mixed_bundle, monkeypatch
+):
+    calls = []
+    real = HTTPFileSystem._cat_ranges
+
+    async def counting(self, paths, *args, **kwargs):
+        calls.append(len(paths))
+        return await real(self, paths, *args, **kwargs)
+
+    monkeypatch.setattr(HTTPFileSystem, "_cat_ranges", counting)
+    bundle = open_bundle(_server_url(http_server, mixed_bundle.name))
+    assert calls == [2]
+    assert bundle.recording is not None

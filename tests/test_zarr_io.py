@@ -62,6 +62,7 @@ from timeseries_zarr.zarr_io import (
     group_metadata,
     open_group,
     open_root,
+    open_root_with_object,
     open_store_path,
     read_columns,
     read_int,
@@ -858,6 +859,80 @@ def test_open_root_reads_only_the_root_zarr_json_under_a_prefix(reader_tree):
     assert store.reads == [f"{_PREFIX}/zarr.json"]
 
 
+def _forbid_open_group(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("zarr.open_group was called")
+
+    monkeypatch.setattr(zarr, "open_group", refuse)
+    monkeypatch.setattr(zarr.api.synchronous, "open_group", refuse)
+    monkeypatch.setattr(zarr.api.asynchronous, "open_group", refuse)
+    monkeypatch.setattr(zarr.core.group.AsyncGroup, "open", refuse)
+
+
+def test_open_root_does_not_call_open_group(reader_tree, monkeypatch):
+    _forbid_open_group(monkeypatch)
+    root = open_root(reader_tree)
+    assert root.attrs["tsz"] == _ROOT_TSZ
+    assert set(descendants(root)[1]) == {"0/raw", "0/1/minmax", "4/events"}
+
+
+def test_open_root_with_object_returns_the_bytes_beside_the_root(reader_tree):
+    (reader_tree / "note.json").write_bytes(b'{"a": 1}')
+    root, data = open_root_with_object(reader_tree, None, "note.json")
+    assert data == b'{"a": 1}'
+    assert root.attrs["tsz"] == _ROOT_TSZ
+
+
+def test_open_root_with_object_returns_none_for_an_absent_object(reader_tree):
+    _, data = open_root_with_object(reader_tree, None, "absent.json")
+    assert data is None
+
+
+def test_open_root_with_object_fetches_no_object_for_no_name(reader_tree):
+    store = _RecordingStore(_memory_store(reader_tree))
+    _, data = open_root_with_object(store, None, None)
+    assert data is None
+    assert store.reads == ["zarr.json"]
+
+
+def test_open_root_with_object_reads_both_objects_in_one_call(
+    reader_tree, monkeypatch
+):
+    rounds = count_store_rounds(monkeypatch)
+    open_root_with_object(reader_tree, None, "recording.json")
+    assert rounds == [2]
+
+
+def test_open_root_with_object_raises_group_not_found_without_zarr_json(
+    tmp_path,
+):
+    (tmp_path / "recording.json").write_text("{}")
+    with pytest.raises(GroupNotFoundError):
+        open_root_with_object(
+            MemoryStore({}, read_only=True), None, "recording.json"
+        )
+
+
+def test_open_root_with_object_raises_the_error_of_a_failed_read(
+    reader_tree, monkeypatch
+):
+    def fail(requests):
+        return [PermissionError("denied") for _ in requests]
+
+    monkeypatch.setattr(zarr_io, "get_objects", fail)
+    with pytest.raises(PermissionError, match="denied"):
+        open_root_with_object(reader_tree, None, "recording.json")
+
+
+@pytest.mark.parametrize("content", [b"[]", b'"text"', b"3"])
+def test_open_root_rejects_a_zarr_json_that_is_not_an_object(tmp_path, content):
+    path = tmp_path / "bundle"
+    path.mkdir()
+    (path / "zarr.json").write_bytes(content)
+    with pytest.raises(ValueError, match="must hold a JSON object"):
+        open_root(path)
+
+
 def test_descendants_keys_every_node_by_its_path(reader_tree):
     groups, arrays = descendants(open_root(reader_tree))
     assert set(groups) == {"0", "0/1", "4"}
@@ -1047,17 +1122,19 @@ def test_open_root_names_the_remote_extra_when_fsspec_is_missing(monkeypatch):
 
 
 def _raise_module_not_found(name):
-    def open_group(*args, **kwargs):
+    async def make_store_path(*args, **kwargs):
         raise ModuleNotFoundError(f"No module named {name!r}", name=name)
 
-    return open_group
+    return make_store_path
 
 
 @pytest.mark.parametrize("name", ["fsspec", "fsspec.implementations.http"])
 def test_open_root_names_the_remote_extra_for_a_missing_fsspec_module(
     monkeypatch, name
 ):
-    monkeypatch.setattr(zarr, "open_group", _raise_module_not_found(name))
+    monkeypatch.setattr(
+        zarr_io, "make_store_path", _raise_module_not_found(name)
+    )
     with pytest.raises(ImportError) as excinfo:
         open_root("s3://bucket/bundle")
     assert str(excinfo.value) == _REMOTE_EXTRA_MESSAGE
@@ -1067,7 +1144,9 @@ def test_open_root_names_the_remote_extra_for_a_missing_fsspec_module(
 
 @pytest.mark.parametrize("name", ["s3fs", "fsspec_xrootd", None])
 def test_open_root_lets_another_missing_module_propagate(monkeypatch, name):
-    monkeypatch.setattr(zarr, "open_group", _raise_module_not_found(name))
+    monkeypatch.setattr(
+        zarr_io, "make_store_path", _raise_module_not_found(name)
+    )
     with pytest.raises(ModuleNotFoundError) as excinfo:
         open_root("s3://bucket/bundle")
     assert excinfo.value.name == name

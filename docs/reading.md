@@ -227,7 +227,8 @@ for location in [
         print(bundle.location)
 ```
 
-`open_bundle` reads only the root `zarr.json` and `recording.json`.
+`open_bundle` reads only the root `zarr.json` and `recording.json`, in one
+call to the store.
 The consolidated metadata in the root `zarr.json` describes every channel,
 level, and array. A read method loads samples or events from the store.
 

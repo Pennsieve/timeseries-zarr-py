@@ -1,6 +1,7 @@
 """Zarr v3 calls for the writer and the reader."""
 
 import contextlib
+import json
 import operator
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -23,9 +24,10 @@ from zarr.core.array import AsyncArray
 from zarr.core.chunk_key_encodings import DefaultChunkKeyEncoding
 from zarr.core.common import JSON
 from zarr.core.dtype import parse_data_type
-from zarr.core.group import GroupMetadata
+from zarr.core.group import AsyncGroup, GroupMetadata
 from zarr.core.metadata import ArrayV3Metadata
 from zarr.core.sync import sync
+from zarr.errors import GroupNotFoundError
 from zarr.storage import FsspecStore, LocalStore, StorePath, WrapperStore
 from zarr.storage._common import make_store_path
 
@@ -35,6 +37,7 @@ from timeseries_zarr.constants import (
     SHARD_INDEX_PREFETCH_BYTES,
     SPLIT_DECODE_CHUNKS,
     SPLIT_DECODE_GROUPS,
+    ZARR_METADATA_FILE,
 )
 from timeseries_zarr.extras import missing_extra_message
 from timeseries_zarr.read_plan import (
@@ -660,12 +663,45 @@ def open_root(
         ImportError: If a remote URL needs fsspec and fsspec is not installed.
             The name attribute is fsspec.
     """
+    return open_root_with_object(location, storage_options, None)[0]
+
+
+def open_root_with_object(
+    location: BundleLocation,
+    storage_options: dict[str, Any] | None,
+    name: str | None,
+) -> tuple[Group, bytes | None]:
+    """Open the root group of a bundle and fetch one object beside it.
+
+    The root zarr.json and the object come in one store call. The root group
+    comes from the metadata in that file, and no other object is read. The
+    errors are those of open_root.
+
+    Args:
+        location: A local path, a file URL, an fsspec URL, a zarr Store, or a
+            StorePath.
+        storage_options: Options for fsspec, valid only with a remote URL.
+        name: The name of an object beside the root zarr.json, or None to
+            fetch no object.
+
+    Returns:
+        The root group and the bytes of the object, or None when the object is
+        absent or name is None.
+
+    Raises:
+        ValueError: As open_root does.
+        FileNotFoundError: As open_root does.
+        TypeError: As open_root does.
+        ImportError: As open_root does.
+        json.JSONDecodeError: If the root zarr.json is not JSON.
+    """
     try:
-        root = zarr.open_group(
-            _local_location(_read_only_store_path(location)),
-            mode="r",
-            zarr_format=3,
-            storage_options=storage_options,
+        store_path = sync(
+            make_store_path(
+                _local_location(_read_only_store_path(location)),
+                mode="r",
+                storage_options=storage_options,
+            )
         )
     except ModuleNotFoundError as error:
         # The module reported missing can be a submodule of fsspec.
@@ -674,6 +710,18 @@ def open_root(
         raise ImportError(
             missing_extra_message(_FSSPEC, _REMOTE_EXTRA), name=_FSSPEC
         ) from error
+    keys = [ZARR_METADATA_FILE] + ([] if name is None else [name])
+    found = [
+        _unwrapped(value)
+        for value in get_objects([(store_path / key, None) for key in keys])
+    ]
+    metadata = found[0]
+    if metadata is None:
+        raise GroupNotFoundError(
+            f"No group found in store {store_path.store!r} at path "
+            f"{store_path.path!r}"
+        )
+    root = Group(AsyncGroup.from_dict(store_path, _json_object(metadata)))
     if root.metadata.consolidated_metadata is None:
         # zarr's own string for a store or a StorePath can be its repr.
         shown = (
@@ -685,7 +733,30 @@ def open_root(
             f"{shown} has no consolidated metadata; a complete bundle "
             "carries it in its root zarr.json"
         )
-    return root
+    extra = found[1] if name is not None else None
+    return root, None if extra is None else extra.tobytes()
+
+
+def _unwrapped(value: Fetched) -> npt.NDArray[np.uint8] | None:
+    """Return the bytes of a fetched object, or raise its exception."""
+    if isinstance(value, Exception):
+        raise value
+    return value
+
+
+def _json_object(data: npt.NDArray[np.uint8]) -> dict[str, Any]:
+    """Return the JSON object that data holds.
+
+    Raises:
+        json.JSONDecodeError: If data is not JSON.
+        ValueError: If the JSON is not an object.
+    """
+    parsed = json.loads(data.tobytes())
+    if not isinstance(parsed, dict):
+        raise ValueError(
+            f"zarr.json must hold a JSON object, got {type(parsed).__name__}"
+        )
+    return parsed
 
 
 def open_store_path(location: BundleLocation) -> StorePath:
@@ -2079,6 +2150,22 @@ def read_int(array: Array[Any], index: int) -> int:
     return int(np.asarray(array[index]))
 
 
+def read_store_bytes(group: Group, name: str) -> bytes | None:
+    """Return the bytes stored at name beside the zarr.json of group.
+
+    Args:
+        group: The group whose zarr.json sits beside the object.
+        name: The name of the object.
+
+    Returns:
+        The bytes, or None when the object is absent.
+    """
+    # FsspecStore has no get_sync, and every store has the async get.
+    key = group.store_path / name
+    buffer = sync(key.get(prototype=default_buffer_prototype()))
+    return None if buffer is None else buffer.to_bytes()
+
+
 def read_store_text(group: Group, name: str) -> str | None:
     """Return the text stored at name beside the zarr.json of group.
 
@@ -2092,12 +2179,8 @@ def read_store_text(group: Group, name: str) -> str | None:
     Raises:
         UnicodeDecodeError: If the bytes of the object are not UTF-8.
     """
-    # FsspecStore has no get_sync, and every store has the async get.
-    key = group.store_path / name
-    buffer = sync(key.get(prototype=default_buffer_prototype()))
-    if buffer is None:
-        return None
-    return buffer.to_bytes().decode("utf-8")
+    data = read_store_bytes(group, name)
+    return None if data is None else data.decode("utf-8")
 
 
 def store_location(group: Group) -> str:

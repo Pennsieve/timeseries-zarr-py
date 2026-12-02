@@ -3,7 +3,7 @@
 import itertools
 import os
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -34,8 +34,8 @@ from timeseries_zarr.zarr_io import (
     ZarrGroup,
     close_store,
     descendants,
-    open_root,
-    read_store_text,
+    open_root_with_object,
+    read_store_bytes,
     store_location,
 )
 
@@ -497,6 +497,13 @@ def parse_bundle(root: ZarrGroup) -> Bundle:
             recording.json does not parse, or when a channel group starts
             inside the channels of the group before it.
     """
+    return _parse_bundle(root, lambda: read_store_bytes(root, RECORDING_FILE))
+
+
+def _parse_bundle(
+    root: ZarrGroup, read_recording: Callable[[], bytes | None]
+) -> Bundle:
+    """Return the bundle that root holds, reading recording.json last."""
     version = parse_version(dict(root.attrs))
     groups, arrays = descendants(root)
     groups_below = _by_top_name(groups)
@@ -538,8 +545,9 @@ def parse_bundle(root: ZarrGroup) -> Bundle:
                 channel_count,
             )
             channels.update((channel.index, channel) for channel in parsed)
+    data = read_recording()
     try:
-        text = read_store_text(root, RECORDING_FILE)
+        text = None if data is None else data.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ValueError(
             f"{RECORDING_FILE} is not valid UTF-8 at byte {error.start}"
@@ -558,8 +566,9 @@ def open_bundle(
     """Open the bundle at location for reading.
 
     A relative path resolves against the working directory at the open. The
-    open reads the root zarr.json and recording.json and no other object. It
-    skips a channel group of unknown kind with a UserWarning.
+    open reads the root zarr.json and recording.json in one store call and no
+    other object. It skips a channel group of unknown kind with a
+    UserWarning.
 
     Args:
         location: A local path, a file URL, an fsspec URL, a zarr Store, or a
@@ -577,4 +586,7 @@ def open_bundle(
             is not a remote URL.
         ImportError: A remote URL needs fsspec and fsspec is not installed.
     """
-    return parse_bundle(open_root(location, storage_options))
+    root, recording = open_root_with_object(
+        location, storage_options, RECORDING_FILE
+    )
+    return _parse_bundle(root, lambda: recording)
