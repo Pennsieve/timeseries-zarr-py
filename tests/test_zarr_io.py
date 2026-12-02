@@ -2126,8 +2126,13 @@ def random_windows(length, seed):
 
 
 def shard_file(array, shard):
-    """Return the path of a shard file of a rank-1 array in a local store."""
-    return Path(array.store_path.store.root) / array.path / "c" / str(shard)
+    """Return the path of a shard file in a local store.
+
+    shard is a shard index, or a tuple of one index for each axis.
+    """
+    key = shard if isinstance(shard, tuple) else (shard,)
+    root = Path(array.store_path.store.root) / array.path / "c"
+    return root.joinpath(*map(str, key))
 
 
 def rewrite_index(array, shard, edit):
@@ -4144,6 +4149,30 @@ def test_read_into_decodes_a_frame_that_the_fast_decoder_refuses(
     read = BlockRead(array, 0, CHANNEL_ROWS, 0, 6, list(block), None, block)
     read_into([read])
     assert_same(block.T, zarr_block(array, 0, CHANNEL_ROWS, 0, 6))
+
+
+@pytest.mark.parametrize("columns", [1, 2])
+def test_read_into_names_the_array_and_shard_of_a_cut_short_blosc_frame(
+    tmp_path, columns
+):
+    compressor = CHANNEL_CODECS[1].values[0]
+    array = channel_zarr_array(
+        tmp_path,
+        (6,),
+        (CHUNK_ROWS, columns),
+        (SHARD_ROWS, 6),
+        compressor,
+        "lexicographic",
+    )
+
+    def edit(table):
+        table[2, 1] -= 3
+
+    rewrite_index(array, (1, 0), edit)
+    block = np.full((6, CHANNEL_ROWS), np.nan, array.dtype)
+    read = BlockRead(array, 0, CHANNEL_ROWS, 0, 6, list(block), None, block)
+    with pytest.raises(ValueError, match="shard 1/0 of array raw"):
+        read_into([read])
 
 
 @pytest.mark.filterwarnings("ignore:invalid value encountered in cast")
