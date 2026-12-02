@@ -36,9 +36,10 @@ sets `zstd_level` writes blosc unless it also sets `compressor="zstd"`.
 
 `WriteOpts.layout` picks how a group chunks the channel axis. The `"channel"`
 layout (the default) stores one channel in each chunk, as before. The `"time"`
-layout stores a time slot of `channels_per_chunk` channels in each chunk, which
-is 8 channels by default and 2 s of samples. It lets a read of every channel
-over a short window fetch one chunk per time slot. `WriteOpts.inner_len` now
+layout stores a time slot of `channels_per_chunk` channels in each chunk. That
+is 8 channels by default, or every channel of a smaller group, and 2 s of
+samples. A read of every channel over a short window fetches one byte range
+for each shard that the window touches. `WriteOpts.inner_len` now
 defaults to `None`, which means 8192 rows in the channel layout and 2 s of
 samples in the time layout.
 
