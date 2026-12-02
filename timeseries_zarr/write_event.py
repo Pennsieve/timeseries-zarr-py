@@ -542,7 +542,7 @@ def _row_sizing(
 ) -> ChunkShard:
     """Return the chunk and shard shapes of a (rows, columns) array.
 
-    The inner chunk spans at most opts.inner_len rows, and fewer when the row
+    The inner chunk spans at most opts.inner_rows rows, and fewer when the row
     is wide, so that one chunk stays within opts.target_shard_bytes and a
     block of rows never outgrows a shard. The column axis is never chunked.
 
@@ -556,7 +556,7 @@ def _row_sizing(
     return chunk_and_shard(
         (rows, columns),
         itemsize,
-        min(opts.inner_len, fitting),
+        min(opts.inner_rows, fitting),
         opts.target_shard_bytes,
     )
 
@@ -650,7 +650,7 @@ def write_count_levels(
     n_labels = source.num_labels() if with_labels else 0
     columns = max(1, n_labels)
     block_len = chunk_and_shard(
-        (total,), INT64_BYTES, opts.inner_len, opts.target_shard_bytes
+        (total,), INT64_BYTES, opts.inner_rows, opts.target_shard_bytes
     ).shard_shape[0]
 
     previous: tuple[ZarrArray, LevelPlan] | None = None
@@ -845,7 +845,7 @@ def write_event_channel(
 
     def sizing(itemsize: int) -> ChunkShard:
         return chunk_and_shard(
-            (total,), itemsize, opts.inner_len, opts.target_shard_bytes
+            (total,), itemsize, opts.inner_rows, opts.target_shard_bytes
         )
 
     write_events_array(

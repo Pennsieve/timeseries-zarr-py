@@ -616,7 +616,11 @@ def _add_group_nodes(
         num_samples,
         len(channels),
         channel_sizing(
-            raw_sizing(num_samples, opts.inner_len, opts.target_shard_bytes)
+            raw_sizing(
+                num_samples,
+                opts.raw_rows(channels[0].rate_hz()),
+                opts.target_shard_bytes,
+            )
         ),
         opts.chunk_codec,
     )
@@ -638,7 +642,7 @@ def _add_group_nodes(
                 len(channels),
                 channel_sizing(
                     level_sizing(
-                        plan.bins, opts.inner_len, opts.target_shard_bytes
+                        plan.bins, opts.inner_rows, opts.target_shard_bytes
                     )
                 ),
                 opts.chunk_codec,
@@ -654,7 +658,7 @@ def _runs_sizing(placement: Placement, opts: WriteOpts) -> ChunkShard:
     return chunk_and_shard(
         placement.table.shape,
         INT64_BYTES,
-        opts.inner_len,
+        opts.inner_rows,
         opts.target_shard_bytes,
     )
 
@@ -718,7 +722,7 @@ def _channel_writer(
         shard_layout(cast("ZarrArray", handles[f"{base}{RAW_KEY}"]), column),
         levels,
         factor,
-        opts.inner_len,
+        opts.inner_rows,
         level_factors(opts.continuous_factors, len(levels)),
         executor,
         placement,
@@ -916,7 +920,9 @@ def write_continuous_channel(
     handles = create_nodes(parent, nodes)
     _write_runs(handles, index, placement, opts)
     block_samples = raw_sizing(
-        placement.num_samples, opts.inner_len, opts.target_shard_bytes
+        placement.num_samples,
+        opts.raw_rows(source.rate_hz()),
+        opts.target_shard_bytes,
     ).shard_shape[0]
     workers = opts.worker_count
     with _pool(workers) as pool:

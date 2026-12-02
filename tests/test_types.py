@@ -148,7 +148,7 @@ def test_writeopts_defaults():
     assert opts.level_cap == 15
     assert opts.event_level_cap == 15
     assert opts.min_bins == 1024
-    assert opts.inner_len == INNER_CHUNK_SAMPLES
+    assert opts.inner_len is None
     assert opts.target_shard_bytes == TARGET_SHARD_BYTES
     assert opts.write_var is False
     assert opts.voltage_policy == "convert"
@@ -202,6 +202,19 @@ def test_writeopts_overrides():
     assert opts.inner_len == 4096
     assert opts.target_shard_bytes == 2048
     assert opts.write_var is True
+
+
+def test_writeopts_chunk_rows_default_to_the_inner_chunk_samples():
+    opts = WriteOpts()
+    assert opts.raw_rows(30000.0) == INNER_CHUNK_SAMPLES
+    assert opts.raw_rows(1.0) == INNER_CHUNK_SAMPLES
+    assert opts.inner_rows == INNER_CHUNK_SAMPLES
+
+
+def test_writeopts_inner_len_sets_every_chunk_rows():
+    opts = WriteOpts(inner_len=100)
+    assert opts.raw_rows(30000.0) == 100
+    assert opts.inner_rows == 100
 
 
 def test_writeopts_chunk_codec_defaults_to_blosc_with_zstd():

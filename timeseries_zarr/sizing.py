@@ -249,13 +249,13 @@ def channel_writer_bytes(opts: WriteOpts) -> int:
     Returns:
         The estimate in bytes.
     """
-    raw = raw_sizing(_LONG_ARRAY_ROWS, opts.inner_len, opts.target_shard_bytes)
+    raw = raw_sizing(_LONG_ARRAY_ROWS, opts.inner_rows, opts.target_shard_bytes)
     level = level_sizing(
-        _LONG_ARRAY_ROWS, opts.inner_len, opts.target_shard_bytes
+        _LONG_ARRAY_ROWS, opts.inner_rows, opts.target_shard_bytes
     )
-    per_level = opts.inner_len * STATISTIC_ROW_BYTES + _index_bytes(level)
+    per_level = opts.inner_rows * STATISTIC_ROW_BYTES + _index_bytes(level)
     return (
-        opts.inner_len * FLOAT32_BYTES
+        opts.inner_rows * FLOAT32_BYTES
         + _index_bytes(raw)
         + opts.level_cap * per_level
         + CHANNEL_APPEND_BYTES

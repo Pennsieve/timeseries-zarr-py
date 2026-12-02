@@ -214,7 +214,8 @@ class WriteOpts:
             event_level_cap allow. A channel kind with a lower limit stops at
             that limit.
         min_bins: The fewest bins a level may hold, at least 1.
-        inner_len: The inner chunk length in rows, at least 1.
+        inner_len: The rows of an inner chunk of every array, at least 1.
+            None gives INNER_CHUNK_SAMPLES rows.
         target_shard_bytes: The target size of an outer shard in bytes, at
             least 1.
         write_var: Whether to add the var member to every level. Requires
@@ -240,7 +241,7 @@ class WriteOpts:
     event_decimation_factor: int | None = None
     max_levels: int | None = None
     min_bins: int = 1024
-    inner_len: int = INNER_CHUNK_SAMPLES
+    inner_len: int | None = None
     target_shard_bytes: int = TARGET_SHARD_BYTES
     write_var: bool = False
     voltage_policy: VoltagePolicy = "convert"
@@ -250,6 +251,21 @@ class WriteOpts:
     def worker_count(self) -> int:
         """The threads to use: max_workers, or the available CPUs when None."""
         return self.max_workers or _available_cpus()
+
+    def raw_rows(self, rate_hz: float) -> int:
+        """Return the rows of an inner chunk of a raw array.
+
+        Args:
+            rate_hz: The sample rate of the channel in Hz.
+        """
+        return self.inner_rows
+
+    @property
+    def inner_rows(self) -> int:
+        """The rows of an inner chunk of every array except raw."""
+        if self.inner_len is not None:
+            return self.inner_len
+        return INNER_CHUNK_SAMPLES
 
     @property
     def chunk_codec(self) -> ChunkCodec:
@@ -357,7 +373,7 @@ class WriteOpts:
             )
         for name, value in (
             ("min_bins", self.min_bins),
-            ("inner_len", self.inner_len),
+            ("inner_len", 1 if self.inner_len is None else self.inner_len),
             ("target_shard_bytes", self.target_shard_bytes),
         ):
             if value < 1:
