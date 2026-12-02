@@ -1,7 +1,7 @@
 # Reading bundles
 
-`open_bundle` opens a TS-Zarr bundle for reading. Each channel exposes its zarr arrays
-for direct slicing, and its `read` methods return results that hold numpy arrays and
+`open_bundle` opens a TS-Zarr bundle for reading. Each channel exposes its arrays for
+direct slicing, and its `read` methods return results that hold numpy arrays and
 compute the time axis. The [specification](./spec.md) defines the format.
 
 ## Example bundle
@@ -329,7 +329,9 @@ with open_bundle("example.zarr") as bundle:
 ## Continuous channels
 
 A `ContinuousChannel` carries `name`, `id`, `unit`, `rate_hz`, `offset_us`, and
-`provenance` from its group attributes. Its `index` is the channel index that names its group.
+`provenance` from its group attributes. Its `index` is the channel index. Its
+`group` is the name of the [group](#channel-groups) that holds it, and its
+`column` is its position in that group, so `index` is `group + column`.
 
 `provenance` is a read-only mapping, or `None` when the group has none.
 `num_samples` is the length of `raw`, which counts the NaN samples of every pause.
@@ -337,18 +339,25 @@ A `ContinuousChannel` carries `name`, `id`, `unit`, `rate_hz`, `offset_us`, and
 `end_us` is the end of the last sample, rounded up to a whole microsecond. A window
 from `start_us` to `end_us` holds every sample.
 
-`raw` is the zarr array of samples.
-`levels` maps each level number, from 1, to a `Level`. The `samples_per_bin` of a
-`Level` is the number of raw samples that one bin folds.
+`raw` is a `ChannelArray`, the samples of this channel. It is one column of the
+`raw` array of the group. `levels` maps each level number, from 1, to a `Level`.
+The `samples_per_bin` of a `Level` is the number of raw samples that one bin
+folds.
 
 The [levels](./spec.md#43-levels) section of the
 specification defines the samples each bin covers.
 
-A `Level` holds the zarr arrays `minmax`, `count`, `mean`, and `var`, with
-`None` for a member the level lacks. The specification requires `minmax` and
-`count` at every level and makes `mean` and `var` optional. The reader accepts a level
-without `count`. Slicing a zarr array, for example `channel.raw[1000:2000]`, reads
-that slice from the store.
+A `Level` holds the `ChannelArray` members `minmax`, `count`, `mean`, and `var`,
+with `None` for a member the level lacks. The specification requires `minmax`
+and `count` at every level and makes `mean` and `var` optional. The reader
+accepts a level without `count`.
+
+A `ChannelArray` has `shape`, `dtype`, `ndim`, and `path`. Its `shape` leaves
+out the channel axis, so `channel.raw.shape` is `(num_samples,)` and
+`minmax.shape` is `(bins, 2)`. Indexing it with a row number or a slice of rows,
+such as `channel.raw[1000:2000]`, reads those rows of this channel from the
+store and returns a numpy array. A slice takes a positive step.
+`channel.raw.array` is the zarr array of the whole group, with the channel axis.
 
 The reader checks the `period_us` of each level against the sample rate. It raises
 `ValueError` when `period_us` is not within `1e-12` relative of
@@ -442,6 +451,94 @@ with open_bundle("example.zarr") as bundle:
     print(channel.spans())
     print(channel.spans(level=1, gap_us=5_000_000))
 ```
+
+### Channel groups
+
+A continuous group holds the channels that share a rate, a first sample time, a
+number of samples, and runs. Its `raw` array has one column for each channel,
+and the group is named by the index of its first channel. The channels of a
+group have consecutive indices and the same `group`. They share one runs table.
+Every channel still has its own entry in `bundle.continuous`, with its own name,
+id, unit, `raw`, and levels, so a read of one channel looks the same whether its
+group holds one channel or many. [Writing bundles](./writing.md#channel-groups)
+describes how the writer forms groups.
+
+This example writes three channels at 1000 Hz and one at 250 Hz from one source.
+The first three form group 0, and the fourth forms group 3.
+
+```python
+from pathlib import Path
+
+import numpy as np
+
+from timeseries_zarr import WriteOpts, open_bundle, write_bundle
+
+SECONDS = 20
+
+
+class Channel:
+    unit = "uV"
+
+    def __init__(self, name, rate_hz):
+        self.id = name
+        self.name = name
+        self._rate_hz = rate_hz
+
+    def rate_hz(self):
+        return self._rate_hz
+
+    def start_us(self):
+        return 0
+
+    def num_samples(self):
+        return round(SECONDS * self._rate_hz)
+
+
+class Recording:
+    def __init__(self):
+        self._channels = [
+            Channel("a", 1000.0),
+            Channel("b", 1000.0),
+            Channel("c", 1000.0),
+            Channel("slow", 250.0),
+        ]
+        rng = np.random.default_rng(0)
+        self._data = [
+            rng.normal(0.0, 50.0, size=channel.num_samples()).astype(np.float32)
+            for channel in self._channels
+        ]
+
+    def channels(self):
+        return self._channels
+
+    def iter_windows(self):
+        yield self._data
+
+
+write_bundle(
+    [Recording()],
+    [],
+    output_path=Path("groups.zarr"),
+    opts=WriteOpts(min_bins=4),
+)
+
+with open_bundle("groups.zarr") as bundle:
+    for index, channel in bundle.continuous.items():
+        print(index, channel.group, channel.column, channel.raw.shape)
+    channel = bundle.continuous[1]
+    print(type(channel.raw).__name__, channel.raw.array.shape)
+    print(channel.raw[0:3])
+    print(channel.levels[1].minmax[0])
+```
+
+The example prints one line for each channel, with its index, group, column, and
+number of samples. It then prints the type of `raw` and the shape of the group
+array behind channel 1, `(20000, 3)`, three samples of that channel, and the
+first bin of its level 1.
+
+`open_bundle` raises `ValueError` for a bundle whose `raw` arrays have one axis.
+A release before continuous groups wrote a rank-1 `raw` array for each channel.
+The message names the rewrite. Write such a bundle again from its source.
 
 ## Runs
 
@@ -615,13 +712,19 @@ entry that overlaps the window on any channel. A row holds NaN past the end of
 its channel, or 0 when `member` is `count`. `names` and `units` follow the order
 of `indices`.
 
-A stack reads one array per channel. At level 0 it reads `raw`, and at a level of
-at least 1 it reads the array that holds `member`. `max_workers` is the number of
-threads that read the channels. At 1 the call reads them in order. A larger value
-reads up to that many channels at once. On a remote store, a stack of many
-channels then takes less time. The result does not depend on `max_workers`. Each
-thread holds its own zarr request budget, so `max_workers` threads can keep that
-many times `async.concurrency` requests in flight.
+Channels do not need to share a group. A stack reads `raw` at level 0, and at a
+level of at least 1 it reads the array that holds `member`. It reads each run of
+consecutive columns of one group as one block, so the channels of a group take
+the requests of the group and not one set of requests for each channel. In the
+time layout, a window of all the channels of a group reads the chunks of one
+time slot together. In the channel layout, each channel has its own shards and
+its own requests.
+
+`max_workers` is the number of read tasks in flight. At 1 the call runs every
+task in order on the calling thread. A larger value fetches and decodes up to
+that many tasks at once, on a pool of 32 threads that all reads share. On a
+remote store, a stack of many channels then takes less time. The result does not
+depend on `max_workers`.
 
 ```python
 from timeseries_zarr import open_bundle
@@ -699,6 +802,13 @@ the first kept sample, and every stored time shifts by the same amount.
 writer puts it back. A bundle without `reference_time` gives a `RecordingMeta` with
 `wall_clock=False`, which marks times that count from an unknown instant. The copy
 then has no `reference_time` either.
+
+A rewrite keeps groups. The kept channels of one group, when there are two or
+more, are written as one group again, with the same rate, offset, and runs. A
+group with one kept channel becomes a group of one. Channels of two groups stay
+in two groups, even when they share a grid. A rewrite uses the `layout` and
+`compressor` of the `WriteOpts` it gets, so it can change a bundle from one
+layout to the other.
 
 The writer numbers the kept channels from 0, continuous channels first. A channel
 without an id takes its index, as a decimal string, as its id. `bundle_sources` raises
@@ -805,6 +915,19 @@ For a `memory://` bundle, `bundle.location` gives the URL with three slashes, as
 `memory:///demo/example.zarr`. That URL reopens the bundle.
 To pass options to the memory filesystem, build an `FsspecStore` and open the
 store.
+
+A read sends its requests in two rounds. The first fetches the index of each
+shard that the reader does not hold, together with the indexes of nearby shards
+of the same array, up to 512 KiB. The second fetches the chunks. Chunks that
+touch are one range request, and a range holds at most 8 MiB unless one chunk is
+larger. A read that needs every chunk of a cold shard fetches the whole object
+once. A read of a shard whose index is in memory sends the second round only. On
+an fsspec filesystem, each round is one call to the filesystem.
+
+A short read of every channel of one group sends one data request in the time
+layout, because the chunks of one time slot lie together in a shard. It sends
+one request for each channel in the channel layout. A read of one channel in the
+time layout also fetches and decodes the chunks of the channels beside it.
 
 An HTTP server must honor `Range` requests. The reader fetches byte ranges of each
 shard. Over a server that ignores the `Range` header, `open_bundle` succeeds.
