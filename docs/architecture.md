@@ -30,12 +30,16 @@ sources in `tests/conftest.py`.
 
 ## Decision layer
 
-`planning.py`, `sizing.py`, `counts.py`, `columns.py`, and `units.py` are pure functions
-with no I/O. `planning.py` decides how many levels a continuous channel gets, numbered from 1, and each
-level's bin count and `period_us`. The width of level k is the product of the
-first k ratios of the channel's decimation ladder, and the last ratio repeats.
-`sizing.py` decides the inner chunk and outer shard
-shapes for one array. Every member of a level takes the row counts of its `minmax` array.
+`planning.py`, `sizing.py`, `counts.py`, `columns.py`, and `units.py` are pure
+functions with no I/O. `planning.py` decides how many levels a continuous
+channel gets, numbered from 1, and each level's bin count and `period_us`. The
+width of level k is the product of the first k ratios of the channel's
+decimation ladder, and the last ratio repeats. `sizing.py` decides the inner
+chunk and outer shard shapes for one array in either layout. `channel_sizing`
+adds a channel axis of length 1 to the sizing of one channel. `time_sizing`
+sizes an array whose chunks span several channels. In the channel layout every
+member of a level takes the row counts of its `minmax` array. In the time layout
+each member sizes its own shard by its bytes.
 
 `counts.py` plans the count levels of a dense event channel. Level 1 takes an integer
 period from a ladder of `1000 * event_factor^j` microseconds, and each level
@@ -78,48 +82,92 @@ event channel use it.
 
 ## Write path
 
-`write_continuous.py` writes continuous channels in one pass. A `ChannelWriter` holds the
-state of one channel. Each block of samples is scaled to the stored unit, appended to
-`raw`, and folded into every level. Each chunk that the folder emits is appended to its
-member array. Nothing is read back from the store. A channel with several runs also gets the NaN
-samples of each pause, pushed through the same path before the first sample of the next
-run. `_channel_writer` writes the `runs` array of a channel with two or more runs through
-`zarr_io.write_region`, in blocks of one shard of rows. The array is sized like the event
-columns, with an inner chunk of `inner_len` rows. `write_var` decides only whether the
-`var` member is stored, because every level folds from float64 statistics and the variance
-stays exact on a channel with a large DC offset.
+`write_continuous.py` writes continuous channels in one pass. A continuous group
+is a root child named by the channel index of its first channel. It holds `raw`
+with one column per channel, a `runs` array when the channels have two or more
+runs, and level groups whose members have the same columns.
+`write_continuous_channels` cuts the channels of a multi-channel source into
+runs of consecutive channels that have the same rate, first sample time, grid
+length, and runs table. Each run is a group, and a channel that differs from the
+one before it starts a new group. A `ContinuousChannelSource` is a group of one,
+and channels of two sources never share a group. A group of C channels takes C
+channel indices, so the next group, or event channel, is named by the index
+after its last channel.
 
-`write_continuous_channels` writes every channel of a multi-channel source. It places the
-runs of each channel, builds the metadata of every channel group, `raw` array, level group, and level member, and
-`zarr_io.create_nodes` creates them all in one concurrent call. `zarr_io.array_metadata`
-and `zarr_io.group_metadata` build the metadata, and a test pins that they store the same
-`zarr.json` as `create_array` and `create_group_with_attrs`. The writer then makes one
-pass over the windows of the source. The loop gathers consecutive windows into a batch of
-`WINDOW_BATCH_ROWS` rows or `WINDOW_BATCH_BYTES`, whichever comes first. Each batch runs one
-job per channel on a pool of `WriteOpts.max_workers` threads, and each job joins its
-channel's blocks and pushes them to the `ChannelWriter` of the channel as one block. The
-loop transposes a `(rows, channels)` window once into contiguous rows for each channel. It
-gathers the next batch while the jobs run and waits for them before it dispatches the
-next. A window with fewer channels than threads also encodes the chunks of
-each job in groups on the idle threads. `write_continuous_channel` builds the same nodes
-and writer for one source, pushes blocks of one `raw` shard, and encodes their chunks in
-groups on the pool. A channel is written by one job at a time, so the bytes on disk do not
-depend on the thread count.
+A `ChannelWriter` holds the state of one channel, which is one column of its
+group. Each block of samples is scaled to the stored unit, appended to its
+column of `raw`, and folded into every level. Each chunk that the folder emits
+goes to its column of the member array. Nothing is read back from the store. A
+channel with several runs also gets the NaN samples of each pause, pushed
+through the same path before the first sample of the next run. `_write_runs`
+writes the `runs` array of a group once, through `zarr_io.write_region`, in
+blocks of one shard of rows. The array is sized like the event columns, with an
+inner chunk of `inner_len` rows. `write_var` decides only whether the `var`
+member is stored, because every level folds from float64 statistics and the
+variance stays exact on a channel with a large DC offset.
 
-`shards.py` writes the shards of one array as its rows arrive. A `ChunkEncoder` turns the
-rows of an inner chunk into little-endian bytes compressed with Zstd. A `ShardWriter`
-appends encoded chunks to a `ShardSink`, then writes the shard index and its CRC-32C. An
-`ArrayWriter` cuts blocks of any length into chunks and holds at most one partial chunk.
-A `ChannelWriter` gives all its arrays one `AppendBudget` of `CHANNEL_APPEND_BYTES`. Each
-shard sink then holds encoded chunks and writes them in one append when the budget runs
-out or the shard closes. The sink that holds the most is written first.
-The module imports `numcodecs` and `google_crc32c` and never zarr, and its shards match
-the bytes that zarr writes for the same array. `zarr_io.shard_layout` reads the layout and
-the shard sinks of an existing array from its metadata. It raises `ValueError` for any
-codec chain other than the one `shards.py` encodes. zarr creates the nodes of a
-continuous channel and reads them back. It does not encode a chunk of one. Every array
-declares the bytes codec with `endian` set to `little`, and zarr omits the setting for a
-one-byte dtype.
+`write_continuous_channels` places the runs of each channel, builds the metadata
+of every channel group, `raw` array, level group, and level member, and
+`zarr_io.create_nodes` creates them all in one concurrent call.
+`zarr_io.array_metadata` and `zarr_io.group_metadata` build the metadata, and a
+test pins that they store the same `zarr.json` as `create_array` and
+`create_group_with_attrs`. The writer then makes one pass over the windows of
+the source. The loop gathers consecutive windows into a batch of
+`WINDOW_BATCH_ROWS` rows or `WINDOW_BATCH_BYTES`, whichever comes first. Each
+batch runs one job per channel on a pool of `WriteOpts.max_workers` threads, and
+each job joins its channel's blocks and pushes them to the `ChannelWriter` of
+the channel as one block. The loop transposes a `(rows, channels)` window once
+into contiguous rows for each channel. It gathers the next batch while the jobs
+run and waits for them before it dispatches the next. In the channel layout, a
+window with fewer channels than threads also encodes the chunks of each job in
+groups on the idle threads. `write_continuous_channel` builds the same nodes and
+writer for one source and pushes blocks of one `raw` shard. In the channel
+layout it encodes their chunks in groups on the pool. A channel is written by
+one job at a time, so the bytes on disk do not depend on the thread count.
+
+`WriteOpts.layout` sets how the arrays of a group chunk the channel axis. The
+channel layout gives every chunk and shard one column. Each `ChannelWriter`
+appends the chunks of its own column to the shards of that column through an
+`ArrayWriter`. The time layout gives a chunk `channels_per_chunk` columns and
+gives a shard every column, rounded up to a whole number of chunks.
+`channels_per_chunk` defaults to the smaller of `CHANNELS_PER_CHUNK` and the
+width of the group. A `raw` chunk holds `TIME_CHUNK_SECONDS` of samples unless
+`inner_len` is set, and every other chunk holds `INNER_CHUNK_SAMPLES` rows.
+`time_sizing` sets the rows of a shard so that its index stays within
+`INDEX_TARGET_BYTES` and its data within `TARGET_SHARD_BYTES`. Inside a time
+shard the chunks lie in slot order, then column order. A slot is the chunks that
+span the same rows.
+
+In the time layout the channels of a group write through one `TimeSlotWriter`
+for each array. A `ColumnWriter` gives a `ChannelWriter` the `RowWriter`
+interface over one column of it. The slot writer holds the rows of each column
+until every column of a chunk holds a whole slot, then encodes the chunk in the
+thread that completed it. It appends a slot to its shard when that slot and
+every slot before it are encoded, so the bytes of a shard do not depend on the
+order or the split of the pushes. A short last slot and the columns past the
+last channel hold the fill value. One lock covers the slot state and the shard
+append. The slot writers of a group finish after every channel has finished.
+
+`shards.py` writes the shards of one array as its rows arrive. A `ChunkEncoder`
+turns the rows of an inner chunk into little-endian bytes and compresses them
+with a `ChunkCodec`. The codec is blosc with cname zstd or lz4, bitshuffle, an
+automatic block size, and a typesize equal to the item size, or plain Zstd with
+no frame checksum. `WriteOpts.compressor` picks it, and every array of a bundle
+uses the one chain. A `ShardWriter` appends encoded chunks to a `ShardSink`,
+then writes the shard index and its CRC-32C. An `ArrayWriter` cuts blocks of any
+length into chunks and holds at most one partial chunk. In the channel layout
+`_channel_writer` gives all the `ArrayWriter` objects of a channel one
+`AppendBudget` of `CHANNEL_APPEND_BYTES`. Each shard sink then holds encoded
+chunks and writes them in one append when the budget runs out or the shard
+closes. The sink that holds the most is written first. The module imports
+`numcodecs` and `google_crc32c` and never zarr, and its shards match the bytes
+that zarr writes for the same array. `zarr_io.shard_layout` reads the layout and
+the shard sinks of one column of an existing array from its metadata, and
+`zarr_io.time_shard_layout` reads the layout of a time array. Both raise
+`ValueError` for any codec chain other than the one `shards.py` encodes. zarr
+creates the nodes of a continuous group and reads them back. It does not encode
+a chunk of one. Every array declares the bytes codec with `endian` set to
+`little`, and zarr omits the setting for a one-byte dtype.
 
 `write_event.py` writes one event channel: the `events` array, each optional column the
 source names, and the count levels of a dense channel. Event times are stored from the
@@ -138,11 +186,14 @@ datetimes.
 
 ## Orchestration
 
-`bundle.py` runs the whole job. It assigns each channel an index. It finds the reference
-time, the earlier of the session start and the first sample, and maps channel ids to
-channel indices. Event channels use that map to name the channels they apply to. It checks each
-channel's unit and provenance before it clears `output_path`. It then writes each
-channel, consolidates the metadata, and writes `recording.json`.
+`bundle.py` runs the whole job. It assigns each channel an index, counting
+continuous channels first in source order and then event channels. A
+multi-channel source takes one index for each channel. It finds the reference
+time, the earlier of the session start and the first sample, and maps channel
+ids to channel indices. Event channels use that map to name the channels they
+apply to. It checks each channel's unit and provenance before it clears
+`output_path`. It then writes each source, consolidates the metadata, and writes
+`recording.json`.
 
 A converter calls `write_bundle` with its sources, a `WriteOpts`, and an optional
 `RecordingMeta`.
@@ -155,21 +206,31 @@ store call and never calls `zarr.open_group`. `parse_bundle` builds every
 channel record from the consolidated metadata in the root `zarr.json`.
 `read_recording.py` parses `recording.json` into a `Recording`.
 
-`read_continuous.py` and `read_event.py` each parse one kind of channel group and hold
-the window reads of that kind. `windows.py` maps a time window to a range of samples
-or bins in exact fractions and computes the float64 time axis of a result. For a channel
-with a `runs` table it maps windows and indices through the exact times of the runs. The parsers
-also read channel and level numbers from group names through it. `attrs.py` parses the
-`tsz` attributes beside its builders and applies the time bound `TIME_LIMIT_US`.
-`read_continuous.py` checks the period of each level against the sample rate within
-`LEVEL_PERIOD_TOLERANCE`. `columns.py` decodes the `text` and `channels` rows.
+`read_continuous.py` and `read_event.py` each parse one kind of channel group
+and hold the window reads of that kind. `parse_continuous_group` turns a
+continuous group into one `ContinuousChannel` for each entry of `tsz.channels`.
+Each channel records its group and its column. Its `raw` and level members are
+`ChannelArray` objects over the arrays of the group, and the channels of a group
+share one runs table. A rank-1 `raw` is a bundle from before continuous groups,
+and the parser raises `ValueError` that names the rewrite. `windows.py` maps a
+time window to a range of samples or bins in exact fractions and computes the
+float64 time axis of a result. For a channel with a `runs` table it maps windows
+and indices through the exact times of the runs. The parsers also read channel
+and level numbers from group names through it. `attrs.py` parses the `tsz`
+attributes beside its builders and applies the time bound `TIME_LIMIT_US`.
+`read_continuous.py` checks the period of each level against the sample rate
+within `LEVEL_PERIOD_TOLERANCE`. `columns.py` decodes the `text` and `channels`
+rows.
 
-`convert.py` turns read results into pandas and xarray objects. `extras.py` imports
-each package when a conversion runs and raises `ImportError` naming the extra when the
-package is missing. `stack.py` reads one window of several continuous
-channels that share a grid into one array. `sources.py` wraps the channels of an open
-bundle as writer sources for `write_bundle`, which then rewrites the bundle or a subset
-of it.
+`convert.py` turns read results into pandas and xarray objects. `extras.py`
+imports each package when a conversion runs and raises `ImportError` naming the
+extra when the package is missing. `stack.py` reads one window of several
+continuous channels that share a grid into one array, with one `read_columns`
+request for each run of consecutive columns of a group. `sources.py` wraps the
+channels of an open bundle as writer sources for `write_bundle`, which then
+rewrites the bundle or a subset of it. The kept channels of a group with two or
+more kept channels form one `BundleGroupSource`, so a rewrite writes them as a
+group again.
 
 `read_rows` in `zarr_io.py` reads every raw, level, and event column array. An
 array that holds the chain `shards.py` writes, which `read_layout` checks, reads
@@ -205,13 +266,19 @@ through the same tasks, and `stack_channels` calls `read_into` with
 
 ## Validation
 
-`validator.py` holds `validate_bundle`, which checks a bundle against sections 8.3 and 8.4
-of the specification and returns a list of `Finding` records. It reads each `zarr.json`
-and `recording.json` as plain JSON and reports every violation it finds instead of
-raising on the first. It raises `ValueError` for a store that cannot list its keys. `validate_arrays.py` checks the shape, dtype, fill value, chunk grid, and codec chain of
-one array, and reads the shard indexes to find missing chunks. `validate_full.py`
-recomputes the statistics from `raw`, the events, and the waveforms in blocks. It runs
-only when `full` is set. `validate.py` is the entry point of `python -m
+`validator.py` holds `validate_bundle`, which checks a bundle against sections
+8.3 and 8.4 of the specification and returns a list of `Finding` records. It
+reads each `zarr.json` and `recording.json` as plain JSON and reports every
+violation it finds instead of raising on the first. It raises `ValueError` for a
+store that cannot list its keys. It walks the sorted integer group names and
+reports a group whose name is not the index that the widths of the groups before
+it give. For a continuous group it checks the channel objects and passes the
+channel count to the checks of each array. `validate_arrays.py` checks the
+shape, dtype, fill value, chunk grid, and codec chain of one array, and reads
+the shard indexes to find missing chunks. It accepts both layouts and a blosc
+chain with a typesize equal to the item size. `validate_full.py` recomputes the
+statistics from `raw`, the events, and the waveforms in blocks. It runs only
+when `full` is set. `validate.py` is the entry point of `python -m
 timeseries_zarr.validate`. It stays out of `__init__.py`.
 
 `scripts/build_fixtures.py` writes the conformance fixtures into `conformance/`, with a
