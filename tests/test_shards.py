@@ -20,6 +20,7 @@ from timeseries_zarr.shards import (
     BufferShardSink,
     ChunkCodec,
     ChunkEncoder,
+    ColumnWriter,
     FileShardSink,
     ShardLayout,
     ShardWriter,
@@ -1101,3 +1102,29 @@ def test_time_slot_writer_rejects_a_finish_short_of_the_length(tmp_path):
     writer.push(1, np.zeros(9, np.float32))
     with pytest.raises(ValueError, match="column 1 has 10 rows, got 9"):
         writer.finish()
+
+
+def test_column_writers_write_the_bytes_of_pushes_to_the_slot_writer(tmp_path):
+    values = time_values(40, 6, np.dtype(np.float32), ())
+    codec = ChunkCodec("zstd", 3)
+    expected = write_time(tmp_path / "direct", values, codec)
+    layout = time_layout(tmp_path / "columns", 40, 6, values.dtype, (), codec)
+    slots = TimeSlotWriter(layout)
+    writers = [ColumnWriter(slots, column) for column in range(6)]
+    for column, writer in enumerate(writers):
+        writer.push(values[:25, column])
+        writer.push(values[25:, column])
+        writer.finish()
+    slots.finish()
+    assert shard_files(tmp_path / "columns") == expected
+
+
+def test_a_column_writer_names_its_column_when_it_pushes_too_many_rows(
+    tmp_path,
+):
+    layout = time_layout(
+        tmp_path, 10, 3, np.dtype(np.float32), (), ChunkCodec("zstd", 3)
+    )
+    writer = ColumnWriter(TimeSlotWriter(layout), 2)
+    with pytest.raises(ValueError, match="column 2 has 10 rows, got 11"):
+        writer.push(np.zeros(11, dtype=np.float32))

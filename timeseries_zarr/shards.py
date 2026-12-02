@@ -485,6 +485,18 @@ class ArrayWriter:
                 self._shard = None
 
 
+class RowWriter(Protocol):
+    """Takes the rows of one column of an array and closes it when done."""
+
+    def push(self, rows: npt.NDArray[np.generic]) -> None:
+        """Add the next rows of the column."""
+        ...
+
+    def finish(self) -> None:
+        """Finish the column. No push follows."""
+        ...
+
+
 @dataclass(frozen=True)
 class TimeShardLayout:
     """The shape and encoding of an array whose chunks span several channels.
@@ -752,3 +764,24 @@ class TimeSlotWriter:
             if self._next_slot % layout.slots_per_shard == 0:
                 self._shard.close()
                 self._shard = None
+
+
+class ColumnWriter:
+    """Pushes the rows of one column of a TimeSlotWriter."""
+
+    def __init__(self, writer: TimeSlotWriter, column: int) -> None:
+        """Bind column of writer.
+
+        Args:
+            writer: The writer that the columns of an array share.
+            column: The column that this writer pushes.
+        """
+        self._writer = writer
+        self._column = column
+
+    def push(self, rows: npt.NDArray[np.generic]) -> None:
+        """Add the next rows of the column."""
+        self._writer.push(self._column, rows)
+
+    def finish(self) -> None:
+        """Do nothing. TimeSlotWriter.finish closes the array."""
