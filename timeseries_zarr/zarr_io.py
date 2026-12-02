@@ -61,6 +61,7 @@ from timeseries_zarr.shards import (
     FileShardSink,
     ShardLayout,
     ShardSink,
+    TimeShardLayout,
 )
 from timeseries_zarr.store_read import Fetched, ObjectRequest, get_objects
 
@@ -377,16 +378,82 @@ def shard_layout(array: Array[Any], column: int | None = None) -> ShardLayout:
             is not an index along axis 1.
     """
     chain = _check_chain(array, writer=True, column=column)
-    metadata = chain.metadata
-    store = array.store_path.store
-    if store.read_only:
-        raise ValueError(f"the store of {array.path} is read-only")
-    fill_value = np.asarray(metadata.fill_value).item()
     trailing = (
         (0,) * (len(array.shape) - 1)
         if column is None
         else (column, *(0,) * (len(array.shape) - 2))
     )
+    return ShardLayout(
+        dtype=chain.dtype,
+        chunk_rows=chain.chunk_rows,
+        chunks_per_shard=chain.chunks_per_shard,
+        trailing_shape=array.shape[1:] if column is None else array.shape[2:],
+        length=array.shape[0],
+        codec=chain.codec,
+        fill_value=np.asarray(chain.metadata.fill_value).item(),
+        open_sink=_sink_opener(array, chain.metadata, trailing),
+    )
+
+
+def time_shard_layout(array: Array[Any]) -> TimeShardLayout:
+    """Return the layout that the slot writer needs to write array.
+
+    The array has shape (length, columns, ...), chunks of (rows, group, ...),
+    and shards of (slots * rows, width, ...). The width is the columns rounded
+    up to a whole number of chunks. The codec chain is the one that
+    shard_layout names. The chunks and shards hold whole axes after axis 1.
+    Shard i has the chunk key (i, 0, ...).
+
+    Args:
+        array: A v3 array in a writable store.
+
+    Raises:
+        ValueError: If the array is not a v3 array in a writable store, if its
+            codec chain is not the chain of shard_layout, if an axis after
+            axis 1 is split, or if the shard width is not the columns rounded
+            up to a whole number of chunks.
+    """
+    chain = _check_chain(array, writer=True, split_channels=True)
+    columns = array.shape[1]
+    group = array.chunks[1]
+    width = -(-columns // group) * group
+    shards = array.shards
+    if shards is None or shards[1] != width:
+        raise ValueError(
+            f"{array.path} must have a shard width of {width} for "
+            f"{columns} columns of {group}, got shape {array.shape}, chunks "
+            f"{array.chunks}, shards {shards}"
+        )
+    return TimeShardLayout(
+        dtype=chain.dtype,
+        chunk_rows=chain.chunk_rows,
+        chunk_columns=group,
+        columns=columns,
+        slots_per_shard=chain.chunks_per_shard,
+        trailing_shape=array.shape[2:],
+        length=array.shape[0],
+        codec=chain.codec,
+        fill_value=np.asarray(chain.metadata.fill_value).item(),
+        open_sink=_sink_opener(
+            array, chain.metadata, (0,) * (len(array.shape) - 1)
+        ),
+    )
+
+
+def _sink_opener(
+    array: Array[Any], metadata: ArrayV3Metadata, trailing: tuple[int, ...]
+) -> Callable[[int], ShardSink]:
+    """Return the function that opens the sink of shard i of array.
+
+    The chunk key of the shard is (i, *trailing). The sink writes the file
+    under the root of a LocalStore, and calls set on any other store.
+
+    Raises:
+        ValueError: If the store of array is read-only.
+    """
+    store = array.store_path.store
+    if store.read_only:
+        raise ValueError(f"the store of {array.path} is read-only")
     root = Path(store.root) if isinstance(store, LocalStore) else None
 
     def open_sink(index: int) -> ShardSink:
@@ -400,16 +467,7 @@ def shard_layout(array: Array[Any], column: int | None = None) -> ShardLayout:
 
         return BufferShardSink(save)
 
-    return ShardLayout(
-        dtype=chain.dtype,
-        chunk_rows=chain.chunk_rows,
-        chunks_per_shard=chain.chunks_per_shard,
-        trailing_shape=array.shape[1:] if column is None else array.shape[2:],
-        length=array.shape[0],
-        codec=chain.codec,
-        fill_value=fill_value,
-        open_sink=open_sink,
-    )
+    return open_sink
 
 
 class _Chain(NamedTuple):

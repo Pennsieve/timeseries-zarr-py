@@ -72,6 +72,7 @@ from timeseries_zarr.zarr_io import (
     read_store_text,
     shard_layout,
     store_location,
+    time_shard_layout,
     write_region,
 )
 
@@ -1652,6 +1653,62 @@ def test_shard_layout_rejects_a_read_only_store(tmp_path):
     )
     with pytest.raises(ValueError, match="read-only"):
         shard_layout(array)
+
+
+def time_array(tmp_path, shape=(700, 10), chunks=(64, 4), shards=(256, 12)):
+    group = open_group(tmp_path / "bundle")
+    codec = ChunkCodec("zstd", 3)
+    return create_array(
+        group, "raw", shape, np.float32, chunks, shards, {}, codec
+    )
+
+
+def test_time_shard_layout_reads_the_geometry_of_a_time_array(tmp_path):
+    layout = time_shard_layout(time_array(tmp_path))
+    assert layout.dtype == np.float32
+    assert layout.chunk_rows == 64
+    assert layout.chunk_columns == 4
+    assert layout.columns == 10
+    assert layout.slots_per_shard == 4
+    assert layout.trailing_shape == ()
+    assert layout.length == 700
+    assert layout.codec == ChunkCodec("zstd", 3)
+    assert np.isnan(layout.fill_value)
+
+
+def test_time_shard_layout_keeps_the_axes_after_the_channel_axis(tmp_path):
+    array = time_array(
+        tmp_path, shape=(500, 10, 2), chunks=(64, 4, 2), shards=(256, 12, 2)
+    )
+    assert time_shard_layout(array).trailing_shape == (2,)
+
+
+def test_time_shard_layout_sink_keys_the_shard_by_its_row_index(tmp_path):
+    sink = time_shard_layout(time_array(tmp_path)).open_sink(2)
+    sink.append(b"x")
+    sink.close()
+    assert (tmp_path / "bundle" / "raw" / "c" / "2" / "0").read_bytes() == b"x"
+
+
+def test_time_shard_layout_rejects_a_shard_narrower_than_the_padded_columns(
+    tmp_path,
+):
+    array = time_array(tmp_path, shards=(256, 8))
+    with pytest.raises(ValueError, match="shard width of 12"):
+        time_shard_layout(array)
+
+
+def test_time_shard_layout_rejects_a_split_trailing_axis(tmp_path):
+    array = time_array(
+        tmp_path, shape=(500, 10, 4), chunks=(64, 4, 2), shards=(256, 12, 4)
+    )
+    with pytest.raises(ValueError, match="whole rows after axis 1"):
+        time_shard_layout(array)
+
+
+def test_time_shard_layout_rejects_a_rank_1_array(tmp_path):
+    with pytest.raises(ValueError):
+        time_shard_layout(sharded_array(tmp_path))
 
 
 _ARRAY_CASES = [
