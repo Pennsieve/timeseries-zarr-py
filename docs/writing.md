@@ -46,7 +46,11 @@ and, for each level, up to `inner_len` rows of float64 statistics, plus the
 index of each open shard and up to 1 MiB of encoded chunks that wait to be
 written. `max_levels=8` lowers the figure to about 3.6 MiB. The time layout
 holds about 9.4 MiB per channel at the defaults and 2000 Hz, because each
-channel holds the rows of up to two time slots of every array.
+channel holds the rows of up to two time slots of every array. A channel that
+runs ahead of the other channels of its chunk also holds the rows of up to one
+batch of windows until they catch up, which is up to 64 MiB for the group. A
+pause holds the channels of a group to one piece of the pause, which is one
+shard of `raw`, so its length adds no memory.
 `timeseries_zarr.channel_writer_bytes(opts, rate_hz)` returns the estimate in
 bytes for the levels that `opts` allows. The time layout needs `rate_hz` unless
 `inner_len` is set, because the rows of a `raw` chunk follow the rate. A

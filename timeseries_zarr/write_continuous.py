@@ -16,7 +16,7 @@ writes every channel of a multi-channel source in one sweep over its windows.
 """
 
 from bisect import bisect_right
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from typing import NamedTuple, cast
@@ -482,10 +482,14 @@ class ChannelWriter:
                 more samples than it declares. Nothing from block is written
                 first.
         """
-        self._write(self._samples(block))
+        for _ in self._write(self._samples(block)):
+            pass
 
-    def push_blocks(self, blocks: Sequence[npt.ArrayLike]) -> None:
-        """Write consecutive blocks as one block.
+    def steps(self, blocks: Sequence[npt.ArrayLike]) -> Iterator[None]:
+        """Write consecutive blocks as one block, one step at a time.
+
+        The generator yields after each piece of a pause, so the caller can
+        hold the channels of a group to the same piece.
 
         Args:
             blocks: The next blocks of the channel, in order.
@@ -494,9 +498,11 @@ class ChannelWriter:
             ValueError: As push does for the joined blocks.
         """
         if len(blocks) == 1:
-            self.push(blocks[0])
-            return
-        self._write(np.concatenate([self._samples(block) for block in blocks]))
+            yield from self._write(self._samples(blocks[0]))
+        else:
+            yield from self._write(
+                np.concatenate([self._samples(block) for block in blocks])
+            )
 
     def _samples(self, block: npt.ArrayLike) -> npt.NDArray[np.float32]:
         """Return block as float32 samples.
@@ -512,8 +518,8 @@ class ChannelWriter:
             )
         return samples
 
-    def _write(self, samples: npt.NDArray[np.float32]) -> None:
-        """Write and fold samples that passed _samples."""
+    def _write(self, samples: npt.NDArray[np.float32]) -> Iterator[None]:
+        """Write and fold samples that passed _samples, yielding per piece."""
         self._received += samples.shape[0]
         if self._received > self._num_samples:
             raise ValueError(
@@ -529,7 +535,7 @@ class ChannelWriter:
             index = self._received - scaled.shape[0] + position
             run = bisect_right(self._run_starts, index) - 1
             if index == self._run_starts[run]:
-                self._push_gap(self._run_gaps[run])
+                yield from self._push_gap(self._run_gaps[run])
             stop = min(
                 scaled.shape[0], position + self._run_starts[run + 1] - index
             )
@@ -542,11 +548,15 @@ class ChannelWriter:
         if self._folder is not None:
             self._route(self._folder.push(rows))
 
-    def _push_gap(self, count: int) -> None:
-        """Append count NaN samples in pieces of at most one raw shard."""
+    def _push_gap(self, count: int) -> Iterator[None]:
+        """Append count NaN samples in pieces of at most one raw shard.
+
+        The generator yields after each piece.
+        """
         for start in range(0, count, self._gap_rows):
             piece = min(self._gap_rows, count - start)
             self._push_rows(np.full(piece, np.nan, dtype=np.float32))
+            yield
 
     def finish(self) -> None:
         """Fold the tails and close the last shard of every array.
@@ -834,21 +844,66 @@ def _window_bytes(blocks: Window) -> int:
     )
 
 
-def _dispatch(
-    pool: ThreadPoolExecutor,
-    writers: Sequence[ChannelWriter],
-    batch: Sequence[Window],
-) -> list[tuple[ChannelWriter, Future[None]]]:
-    """Submit one job per channel that writes its blocks of every window."""
-    return [
-        (
-            writer,
-            pool.submit(
-                writer.push_blocks, [blocks[channel] for blocks in batch]
-            ),
-        )
-        for channel, writer in enumerate(writers)
-    ]
+def _advance(steps: Iterator[None]) -> bool:
+    """Run the next step and return whether there was one."""
+    for _ in steps:
+        return True
+    return False
+
+
+class _Batch:
+    """The jobs that write one batch of windows, one step at a time.
+
+    Every step of every channel finishes before the next step starts. A pause
+    is one step for each piece, so the channels of a group never run more
+    than one piece apart.
+    """
+
+    def __init__(
+        self,
+        pool: ThreadPoolExecutor,
+        writers: Sequence[ChannelWriter],
+        batch: Sequence[Window],
+    ) -> None:
+        """Submit the first step of one job per channel."""
+        self._pool = pool
+        self._live = [
+            (writer, writer.steps([blocks[channel] for blocks in batch]))
+            for channel, writer in enumerate(writers)
+        ]
+        self._futures = self._submit()
+
+    def _submit(self) -> list[Future[bool]]:
+        """Submit the next step of every channel that has one."""
+        return [self._pool.submit(_advance, steps) for _, steps in self._live]
+
+    def wait(self, *, raise_errors: bool = True) -> None:
+        """Run every step to the end.
+
+        Args:
+            raise_errors: Whether to raise the error of the first channel in
+                channel order that failed. A channel that failed takes no
+                more steps.
+
+        Raises:
+            Exception: The error of a job if raise_errors is set. It gains
+                a note with the label of the channel.
+        """
+        while self._live:
+            wait(self._futures)
+            live = []
+            for (writer, steps), future in zip(
+                self._live, self._futures, strict=True
+            ):
+                error = future.exception()
+                if error is not None:
+                    if raise_errors:
+                        error.add_note(f"while writing {writer.label}")
+                        raise error
+                elif future.result():
+                    live.append((writer, steps))
+            self._live = live
+            self._futures = self._submit()
 
 
 def _wait_for(jobs: Sequence[tuple[ChannelWriter, Future[None]]]) -> None:
@@ -1022,11 +1077,13 @@ def write_continuous_channels(
     or WINDOW_BATCH_BYTES, whichever comes first. Each batch dispatches one
     job per channel to opts.max_workers threads, and the next batch is read
     while the jobs run. A source must not overwrite the arrays of a window it
-    has yielded. When there are fewer channels than threads,
-    each job also encodes its chunks in groups on the idle threads. Memory
-    holds one partial chunk per array and channel, the pending rows of each
-    level, and two batches. A source without channels writes nothing, and
-    iter_windows is not called.
+    has yielded. In the channel layout, when there are fewer channels than
+    threads, each job also encodes its chunks in groups on the idle threads.
+    In the time layout a chunk encodes in the thread that completes it. A
+    pause is written one piece at a time, and every channel finishes a piece
+    before any channel starts the next. Memory holds one partial chunk per
+    array and channel, the pending rows of each level, and two batches. A
+    source without channels writes nothing, and iter_windows is not called.
 
     Args:
         parent: The group that receives the channel groups.
@@ -1095,7 +1152,7 @@ def write_continuous_channels(
             for group in groups
             for column, channel in enumerate(group.channels)
         ]
-        jobs: list[tuple[ChannelWriter, Future[None]]] = []
+        running: _Batch | None = None
         batch: list[Window] = []
         rows = 0
         size = 0
@@ -1107,17 +1164,20 @@ def write_continuous_channels(
                 rows += max(_block_length(block) for block in blocks)
                 size += _window_bytes(blocks)
                 if rows >= WINDOW_BATCH_ROWS or size >= WINDOW_BATCH_BYTES:
-                    _wait_for(jobs)
-                    jobs = _dispatch(pool, writers, batch)
+                    if running is not None:
+                        running.wait()
+                    running = _Batch(pool, writers, batch)
                     batch, rows, size = [], 0, 0
         except BaseException:
             # Dispatched jobs finish, so the shards written do not depend on
             # how many of them had started when the error arrived.
-            wait([future for _, future in jobs])
+            if running is not None:
+                running.wait(raise_errors=False)
             raise
-        _wait_for(jobs)
+        if running is not None:
+            running.wait()
         if batch:
-            _wait_for(_dispatch(pool, writers, batch))
+            _Batch(pool, writers, batch).wait()
         _wait_for([(writer, pool.submit(writer.finish)) for writer in writers])
         for slots in slots_by_group.values():
             if slots is not None:

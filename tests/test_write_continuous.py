@@ -1,7 +1,7 @@
 import dataclasses
 import resource
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,12 @@ from timeseries_zarr.constants import (
     level_widths,
 )
 from timeseries_zarr.planning import level_period_us, plan_levels
-from timeseries_zarr.shards import ArrayWriter, ChunkCodec, FileShardSink
+from timeseries_zarr.shards import (
+    ArrayWriter,
+    ChunkCodec,
+    FileShardSink,
+    TimeSlotWriter,
+)
 from timeseries_zarr.sizing import channel_sizing, level_sizing
 from timeseries_zarr.streaming import scale_block
 from timeseries_zarr.types import ChunkShard, LevelPlan, WriteOpts
@@ -1003,24 +1008,31 @@ def _record_writes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     written: list[int] = []
     write = ChannelWriter._write
 
-    def spy(self: ChannelWriter, samples: np.ndarray) -> None:
+    def spy(self: ChannelWriter, samples: np.ndarray) -> Iterator[None]:
         written.append(samples.shape[0])
-        write(self, samples)
+        return write(self, samples)
 
     monkeypatch.setattr(ChannelWriter, "_write", spy)
     return written
 
 
 def _record_pushes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Record the length of every block pushed to a channel writer."""
+    """Record the samples of every push or job of a channel writer."""
     pushed: list[int] = []
+    steps = ChannelWriter.steps
+
+    def spy(self: ChannelWriter, blocks: Sequence[Any]) -> Iterator[None]:
+        pushed.append(sum(int(np.shape(block)[0]) for block in blocks))
+        return steps(self, blocks)
+
     push = ChannelWriter.push
 
-    def spy(self: ChannelWriter, block: Any) -> None:
+    def spy_push(self: ChannelWriter, block: Any) -> None:
         pushed.append(int(np.shape(block)[0]))
         push(self, block)
 
-    monkeypatch.setattr(ChannelWriter, "push", spy)
+    monkeypatch.setattr(ChannelWriter, "steps", spy)
+    monkeypatch.setattr(ChannelWriter, "push", spy_push)
     return pushed
 
 
@@ -1655,14 +1667,14 @@ def test_write_continuous_channels_raises_a_failed_job_with_its_channel_label(
     multi_channel_source: type[ArrayMultiChannelSource],
 ) -> None:
     _one_window_per_job(monkeypatch)
-    push = ChannelWriter.push
+    steps = ChannelWriter.steps
 
-    def failing(self: ChannelWriter, block: Any) -> None:
+    def failing(self: ChannelWriter, blocks: Sequence[Any]) -> Iterator[None]:
         if self.label.startswith("channel 4 "):
             raise RuntimeError("disk full")
-        push(self, block)
+        yield from steps(self, blocks)
 
-    monkeypatch.setattr(ChannelWriter, "push", failing)
+    monkeypatch.setattr(ChannelWriter, "steps", failing)
     channels = [
         continuous_source(_series(1000, seed=index), id=f"c{index}")
         for index in range(3)
@@ -1682,14 +1694,14 @@ def test_write_continuous_channels_stops_dispatching_after_a_failed_window(
 ) -> None:
     _one_window_per_job(monkeypatch)
     pushed = _record_pushes(monkeypatch)
-    push = ChannelWriter.push
+    steps = ChannelWriter.steps
 
-    def failing(self: ChannelWriter, block: Any) -> None:
+    def failing(self: ChannelWriter, blocks: Sequence[Any]) -> Iterator[None]:
         if len(pushed) > 2:
             raise RuntimeError("disk full")
-        push(self, block)
+        yield from steps(self, blocks)
 
-    monkeypatch.setattr(ChannelWriter, "push", failing)
+    monkeypatch.setattr(ChannelWriter, "steps", failing)
     channels = [continuous_source(_series(1000, seed=1), id="a")]
     source = multi_channel_source(channels, window_rows=100)
     opts = dataclasses.replace(_OPTS, max_workers=1)
@@ -1785,13 +1797,14 @@ def test_write_continuous_channels_hands_each_job_a_contiguous_block_of_a_rank_2
 ) -> None:
     _one_window_per_job(monkeypatch)
     flags: list[tuple[bool, tuple[int, ...]]] = []
-    push = ChannelWriter.push
+    steps = ChannelWriter.steps
 
-    def spy(self: ChannelWriter, block: Any) -> None:
-        flags.append((block.flags.c_contiguous, block.shape))
-        push(self, block)
+    def spy(self: ChannelWriter, blocks: Sequence[Any]) -> Iterator[None]:
+        for block in blocks:
+            flags.append((block.flags.c_contiguous, block.shape))
+        return steps(self, blocks)
 
-    monkeypatch.setattr(ChannelWriter, "push", spy)
+    monkeypatch.setattr(ChannelWriter, "steps", spy)
     samples = [_series(200, seed=index) for index in range(2)]
     channels = [continuous_source(each) for each in samples]
     source = _WindowSource(channels, _matrix_windows(samples, 100))
@@ -2514,3 +2527,43 @@ def test_time_layout_sizes_the_raw_chunk_by_the_rate(
     group = _write(tmp_path, source, opts)
     assert group[RAW_KEY].chunks == (200, 1)
     assert group["1"][MINMAX_KEY].chunks[0] == 8192
+
+
+def _peak_pending_slots(
+    tmp_path: Path,
+    runs_source: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    pause: int,
+) -> int:
+    """Write a group with a pause of pause samples and return the peak."""
+    peak = [0]
+    push = TimeSlotWriter.push
+
+    def counting(self: TimeSlotWriter, *args: Any) -> None:
+        push(self, *args)
+        peak[0] = max(peak[0], self.pending_slots)
+
+    channels = [
+        runs_source(
+            [(0, _clean(300, seed)), ((300 + pause) * 1000, _clean(300, seed))],
+            id=f"c{seed}",
+            name=f"c{seed}",
+            rate_hz=1000.0,
+        )
+        for seed in range(10)
+    ]
+    opts = dataclasses.replace(_TIME, max_workers=1, max_levels=2)
+    with monkeypatch.context() as patch:
+        patch.setattr(TimeSlotWriter, "push", counting)
+        _write_many(
+            tmp_path, ArrayMultiChannelSource(channels, window_rows=100), opts
+        )
+    return peak[0]
+
+
+def test_time_layout_pending_slots_do_not_grow_with_a_pause(
+    tmp_path: Path, runs_source: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    short = _peak_pending_slots(tmp_path / "a", runs_source, monkeypatch, 4000)
+    long = _peak_pending_slots(tmp_path / "b", runs_source, monkeypatch, 40000)
+    assert long == short

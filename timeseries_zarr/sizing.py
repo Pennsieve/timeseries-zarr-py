@@ -320,7 +320,9 @@ def channel_writer_bytes(opts: WriteOpts, rate_hz: float | None = None) -> int:
     In the time layout the channels of a group share the shard index and the
     encoded chunks, and each channel holds the rows of up to two time slots
     of every array. The estimate covers those rows and the pending statistics
-    of each level. It does not depend on the number of channels.
+    of each level. It does not depend on the number of channels. A channel
+    that runs ahead of the other channels of its chunk also holds up to one
+    batch of rows until they catch up, which the estimate leaves out.
 
     The estimate does not depend on the length of the channel. The window and
     the output of the chunks in flight are not part of it.
