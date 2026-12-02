@@ -31,6 +31,8 @@ from timeseries_zarr.convert import (
 from timeseries_zarr.planning import level_period_us, sample_period_us
 from timeseries_zarr.read_continuous import (
     ContinuousChannel,
+    EntryPlan,
+    check_raw_rows,
     member_arrays,
     plan_entries,
     read_planned,
@@ -40,7 +42,11 @@ from timeseries_zarr.windows import (
     integer_argument,
     window_bounds,
 )
-from timeseries_zarr.zarr_io import fetch_rows
+from timeseries_zarr.zarr_io import (
+    RowsRequest,
+    fetch_rows,
+    read_columns,
+)
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -273,6 +279,56 @@ def _check_max_workers(max_workers: SupportsIndex) -> int:
     return count
 
 
+def _plan_reads(
+    plans: Sequence[EntryPlan],
+) -> tuple[list[RowsRequest], list[tuple[int, int | None]]]:
+    """Return the store reads of plans and where each plan finds its rows.
+
+    A plan on an array without a channel axis is one read. The plans on one
+    array of a group with the same rows share one read for each run of
+    consecutive channels.
+
+    Returns:
+        The requests, and for each plan the index of its request and the
+        position of its channel within the request. The position is None for
+        a request that holds one channel.
+    """
+    requests: list[RowsRequest] = []
+    sources: list[tuple[int, int | None]] = [(0, None)] * len(plans)
+    # Each key maps to the (channel, plan position) pairs of one block of rows.
+    blocks: dict[tuple[int, int, int], list[tuple[int, int]]] = {}
+    for position, plan in enumerate(plans):
+        column = plan.array.column
+        if column is None:
+            sources[position] = (len(requests), None)
+            requests.append((plan.array, plan.first, plan.stop))
+        else:
+            key = (id(plan.array.array), plan.first, plan.stop)
+            blocks.setdefault(key, []).append((column, position))
+    for members in blocks.values():
+        runs: list[list[tuple[int, int]]] = []
+        for column, position in sorted(members):
+            if runs and runs[-1][-1][0] + 1 == column:
+                runs[-1].append((column, position))
+            else:
+                runs.append([(column, position)])
+        for run in runs:
+            head = plans[run[0][1]]
+            first_column = run[0][0]
+            for column, position in run:
+                sources[position] = (len(requests), column - first_column)
+            requests.append(
+                (
+                    head.array.array,
+                    head.first,
+                    head.stop,
+                    first_column,
+                    run[-1][0] + 1,
+                )
+            )
+    return requests, sources
+
+
 def stack_channels(
     channels: Sequence[ContinuousChannel],
     start_us: int | None,
@@ -296,9 +352,10 @@ def stack_channels(
         level: The level to read. Level 0 reads the raw samples and ignores
             member.
         member: The statistic to read from the bins of a level of at least 1.
-        max_workers: The number of threads that decode the channels. 1
-            decodes them in order on the calling thread. One call to the store
-            fetches the bytes of every channel first.
+        max_workers: The number of threads that decode the reads. 1 decodes
+            them in order on the calling thread. One call to the store
+            fetches the bytes of every read first. Channels of one group
+            share a read.
 
     Raises:
         ValueError: If two channels share an index, if check_shared_grid rejects
@@ -317,25 +374,46 @@ def stack_channels(
     plans = [
         plan_entries(channel, start, end, number, name) for channel in channels
     ]
-    fetches = fetch_rows(
-        [(plan.array, plan.first, plan.stop) for plan in plans]
-    )
+    requests, sources = _plan_reads(plans)
+    fetches = fetch_rows(requests)
 
-    def read_one(position: int) -> tuple[int, int, npt.NDArray[Any]]:
-        first, samples_per_bin, rows = read_planned(
-            channels[position], plans[position], fetches[position]
-        )
-        if column is not None:
-            rows = rows[:, column]
-        return first, samples_per_bin, rows
+    # A request that holds one channel decodes through read_planned.
+    owners = {
+        index: position
+        for position, (index, offset) in enumerate(sources)
+        if offset is None
+    }
 
-    workers = min(count, len(channels))
-    positions = range(len(channels))
+    def decode(index: int) -> npt.NDArray[Any]:
+        fetch = fetches[index]
+        position = owners.get(index)
+        if position is not None:
+            return read_planned(channels[position], plans[position], fetch)[2]
+        match requests[index]:
+            case (array, start, stop, first, last):
+                return read_columns(array, start, stop, first, last, fetch)
+            case request:
+                raise AssertionError(f"unplanned request {request!r}")
+
+    workers = min(count, len(requests))
+    positions = range(len(requests))
     if workers == 1:
-        results = [read_one(position) for position in positions]
+        decoded = [decode(index) for index in positions]
     else:
         with ThreadPoolExecutor(workers) as executor:
-            results = list(executor.map(read_one, positions))
+            decoded = list(executor.map(decode, positions))
+    results: list[tuple[int, int, npt.NDArray[Any]]] = []
+    for channel, plan, (index, offset) in zip(
+        channels, plans, sources, strict=True
+    ):
+        entries = decoded[index]
+        if offset is not None:
+            entries = entries[:, offset]
+            if number == 0:
+                check_raw_rows(channel, plan.first, entries)
+        if column is not None:
+            entries = entries[:, column]
+        results.append((plan.first, plan.samples_per_bin, entries))
     rows = [row for _, _, row in results]
     # The channels share one grid and differ only in length. A channel that
     # ends before the window reads nothing, and every other read starts at

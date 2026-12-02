@@ -916,35 +916,10 @@ def _write_group_levels(group, samples):
             _write_group_rows(level_group, member, data, dimensions)
 
 
-def write_group_bundle(
-    path,
-    *,
-    channels=3,
-    first=0,
-    with_runs=False,
-    old_form=False,
-    event_before=False,
-):
-    """Write a bundle that holds a continuous group of channels at path.
-
-    The group holds channels channels at FULL_RATE_HZ and FULL_SAMPLES samples
-    each, from group_samples. It has the levels of GROUP_LEVELS and, with
-    with_runs, the two runs of the full bundle. Event channel marks holds a
-    channels column. It is named first + channels and follows the group, which
-    is named first. With event_before, marks is named first and the group is
-    named first + 1. With old_form, a continuous channel in the rank-1 form
-    follows both. Returns path.
-    """
-    root = open_group(path, root_attrs())
-    samples = group_samples(channels, with_runs=with_runs, first=first)
-    name = first + 1 if event_before else first
-    event = first if event_before else first + channels
+def _write_group(root, name, samples, objects, *, with_runs=False):
+    """Write the continuous group name of the columns of samples."""
     group = create_group_with_attrs(
-        root,
-        str(name),
-        continuous_group_attrs(
-            FULL_RATE_HZ, 0, group_channel_objects(channels)
-        ),
+        root, str(name), continuous_group_attrs(FULL_RATE_HZ, 0, objects)
     )
     _write_group_rows(
         group, RAW_KEY, samples, (TIME_DIMENSION, CHANNEL_DIMENSION)
@@ -959,7 +934,52 @@ def write_group_bundle(
             dtype=np.int64,
         )
         _write_rows(group, RUNS_KEY, runs, ("run", None))
-    last = max(name + channels, event + 1)
+
+
+SECOND_SEED = 100
+"""Seed offset of the samples of the second group of the group bundle."""
+
+
+def write_group_bundle(
+    path,
+    *,
+    channels=3,
+    first=0,
+    with_runs=False,
+    old_form=False,
+    event_before=False,
+    second=0,
+):
+    """Write a bundle that holds a continuous group of channels at path.
+
+    The group holds channels channels at FULL_RATE_HZ and FULL_SAMPLES samples
+    each, from group_samples. It has the levels of GROUP_LEVELS and, with
+    with_runs, the two runs of the full bundle. Event channel marks holds a
+    channels column. It is named first + channels and follows the group, which
+    is named first. With event_before, marks is named first and the group is
+    named first + 1. A second group of second channels, from group_samples
+    with first SECOND_SEED, follows both. With old_form, a continuous channel
+    in the rank-1 form follows everything. Returns path.
+    """
+    root = open_group(path, root_attrs())
+    name = first + 1 if event_before else first
+    event = first if event_before else first + channels
+    _write_group(
+        root,
+        name,
+        group_samples(channels, with_runs=with_runs, first=first),
+        group_channel_objects(channels),
+        with_runs=with_runs,
+    )
+    after = max(name + channels, event + 1)
+    if second:
+        _write_group(
+            root,
+            after,
+            group_samples(second, first=SECOND_SEED),
+            group_channel_objects(second),
+        )
+    last = after + second
     marks = create_group_with_attrs(
         root, str(event), {TSZ_KEY: {"kind": "event", "name": "marks"}}
     )

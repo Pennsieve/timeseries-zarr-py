@@ -6,9 +6,17 @@ import threading
 import numpy as np
 import pytest
 
-from tests.conftest import ODD_OFFSET_US, write_pair_bundle
+from tests.conftest import (
+    ODD_OFFSET_US,
+    SECOND_SEED,
+    _level_statistics,
+    _odd_signal,
+    group_samples,
+    write_group_bundle,
+    write_pair_bundle,
+)
 from tests.test_read_continuous import _hand_build, _hand_nodes
-from timeseries_zarr import read_continuous, zarr_io
+from timeseries_zarr import read_continuous, stack, zarr_io
 from timeseries_zarr.convert import CHANNEL_DIMENSION, TIME_COLUMN
 from timeseries_zarr.extras import missing_extra_message
 from timeseries_zarr.read_bundle import open_bundle
@@ -717,3 +725,139 @@ def test_stack_fetches_before_it_decodes(odd, monkeypatch):
     _wrap_reads(monkeypatch, lambda array: events.append("decode"))
     odd.stack([0, 2], max_workers=1)
     assert events == ["fetch", "decode", "decode"]
+
+
+# Continuous groups
+
+_GROUP_SAMPLES = group_samples(3)
+_SECOND_SAMPLES = group_samples(2, first=SECOND_SEED)
+_PLAIN_SAMPLES = _odd_signal(1001, 99)
+_BY_INDEX = {
+    0: _GROUP_SAMPLES[:, 0],
+    1: _GROUP_SAMPLES[:, 1],
+    2: _GROUP_SAMPLES[:, 2],
+    4: _SECOND_SAMPLES[:, 0],
+    5: _SECOND_SAMPLES[:, 1],
+    6: _PLAIN_SAMPLES,
+}
+"""The raw samples of each continuous channel of the group stack bundle."""
+
+
+@pytest.fixture(scope="module")
+def grouped(tmp_path_factory):
+    """Open a bundle of groups 0 and 4, event channel 3, and channel 6."""
+    path = tmp_path_factory.mktemp("grouped") / "bundle"
+    return open_bundle(
+        write_group_bundle(path, channels=3, second=2, old_form=True)
+    )
+
+
+@pytest.fixture
+def block_reads(monkeypatch):
+    """Record the channel range of each read of a block of channels."""
+    reads = []
+    read_columns = stack.read_columns
+
+    def recorded(array, start, stop, first, last, fetch=None):
+        reads.append((array.path, first, last))
+        return read_columns(array, start, stop, first, last, fetch)
+
+    monkeypatch.setattr(stack, "read_columns", recorded)
+    return reads
+
+
+@pytest.mark.parametrize("max_workers", [1, 3])
+def test_stack_reads_every_channel_of_a_group_in_one_block(
+    grouped, block_reads, max_workers
+):
+    result = grouped.stack([0, 1, 2], max_workers=max_workers)
+    assert result.indices == (0, 1, 2)
+    np.testing.assert_array_equal(result.values, _GROUP_SAMPLES.T)
+    assert block_reads == [("0/raw", 0, 3)]
+
+
+def test_stack_reads_a_subset_of_a_group_in_runs_of_consecutive_channels(
+    grouped, block_reads
+):
+    result = grouped.stack([0, 2])
+    np.testing.assert_array_equal(result.values, _GROUP_SAMPLES.T[[0, 2]])
+    assert block_reads == [("0/raw", 0, 1), ("0/raw", 2, 3)]
+    block_reads.clear()
+    result = grouped.stack([1, 2])
+    np.testing.assert_array_equal(result.values, _GROUP_SAMPLES.T[[1, 2]])
+    assert block_reads == [("0/raw", 1, 3)]
+
+
+def test_stack_keeps_the_order_of_the_indices_of_a_group(grouped, block_reads):
+    result = grouped.stack([2, 0, 1])
+    assert result.indices == (2, 0, 1)
+    assert result.names == ("g2", "g0", "g1")
+    np.testing.assert_array_equal(result.values, _GROUP_SAMPLES.T[[2, 0, 1]])
+    assert block_reads == [("0/raw", 0, 3)]
+
+
+@pytest.mark.parametrize("max_workers", [1, 4])
+def test_stack_reads_two_groups_on_one_grid(grouped, block_reads, max_workers):
+    result = grouped.stack([4, 1, 5, 0], max_workers=max_workers)
+    expected = [_BY_INDEX[index] for index in (4, 1, 5, 0)]
+    np.testing.assert_array_equal(result.values, np.stack(expected))
+    assert sorted(block_reads) == [("0/raw", 0, 2), ("4/raw", 0, 2)]
+
+
+def test_stack_reads_a_group_and_a_channel_of_the_rank_1_form(
+    grouped, block_reads
+):
+    result = grouped.stack([6, 2, 1])
+    expected = [_BY_INDEX[index] for index in (6, 2, 1)]
+    np.testing.assert_array_equal(result.values, np.stack(expected))
+    assert block_reads == [("0/raw", 1, 3)]
+
+
+@pytest.mark.parametrize("member", ["min", "max", "mean", "var", "count"])
+def test_stack_reads_the_members_of_a_level_of_a_group(grouped, member):
+    result = grouped.stack([5, 0, 6, 2], level=1, member=member)
+    statistics = {
+        index: _level_statistics(_BY_INDEX[index], 4) for index in (5, 0, 6, 2)
+    }
+    if member in ("min", "max"):
+        column = 0 if member == "min" else 1
+        expected = [
+            statistics[index]["minmax"][:, column] for index in (5, 0, 6, 2)
+        ]
+    else:
+        expected = [statistics[index][member] for index in (5, 0, 6, 2)]
+    np.testing.assert_array_equal(result.values, np.stack(expected))
+    assert result.values.dtype == expected[0].dtype
+
+
+def test_stack_reads_a_window_of_a_group_at_a_coarser_level(grouped):
+    result = grouped.stack([0, 1], 500_000, 1_500_000, level=2, member="max")
+    expected = [
+        _level_statistics(_GROUP_SAMPLES[:, k], 16)["minmax"][:, 1]
+        for k in (0, 1)
+    ]
+    first = result.first
+    np.testing.assert_array_equal(
+        result.values, np.stack(expected)[:, first : first + len(result)]
+    )
+    assert 0 < len(result) < 63
+
+
+def test_stack_of_a_group_does_not_depend_on_max_workers(grouped):
+    serial = grouped.stack([5, 0, 6, 2, 1], 200_000, 900_000)
+    threaded = grouped.stack([5, 0, 6, 2, 1], 200_000, 900_000, max_workers=4)
+    _assert_same_stack(threaded, serial)
+
+
+def test_stack_of_a_group_still_rejects_a_level_a_channel_lacks(grouped):
+    with pytest.raises(ValueError, match="channel 6 has no level 2"):
+        grouped.stack([0, 6], level=2, member="min")
+
+
+def test_stack_of_a_group_with_runs_checks_the_samples_between_runs(tmp_path):
+    path = write_group_bundle(tmp_path / "bundle", with_runs=True)
+    with open_bundle(path) as bundle:
+        result = bundle.stack([0, 1, 2])
+        np.testing.assert_array_equal(
+            result.values, group_samples(3, with_runs=True).T
+        )
