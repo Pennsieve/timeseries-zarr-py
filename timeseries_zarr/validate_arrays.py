@@ -195,9 +195,18 @@ def _check_codecs(
 
 
 def _check_grid(
-    path: str, node: Mapping[str, Any], rank: int
+    path: str, node: Mapping[str, Any], rank: int, ranks: set[int]
 ) -> tuple[tuple[int, ...] | None, list[Finding]]:
-    """Check the chunk grid and the chunk key encoding (section 7.1)."""
+    """Check the chunk grid and the chunk key encoding (section 7.1).
+
+    Args:
+        path: The path of the array, for the findings.
+        node: The parsed zarr.json of the array.
+        rank: The number of axes the array must have.
+        ranks: The numbers of axes a chunk shape may have without a finding.
+            It holds rank, and the stored rank of a shape that already has a
+            finding.
+    """
     findings: list[Finding] = []
     grid = node.get("chunk_grid")
     shape = None
@@ -205,7 +214,7 @@ def _check_grid(
         configuration = grid.get("configuration")
         if isinstance(configuration, dict):
             shape = _int_tuple(configuration.get("chunk_shape"), 1)
-    if shape is None or len(shape) != rank:
+    if shape is None or len(shape) not in ranks:
         findings.append(
             Finding(
                 path,
@@ -320,7 +329,13 @@ def check_array(
             )
         )
     shape, shape_findings = _check_shape(path, node, expected_shape, section)
-    chunk_shape, grid_findings = _check_grid(path, node, len(expected_shape))
+    stored = node.get("shape")
+    ranks = {len(expected_shape)}
+    if shape is None and isinstance(stored, list):
+        ranks.add(len(stored))
+    chunk_shape, grid_findings = _check_grid(
+        path, node, len(expected_shape), ranks
+    )
     inner, codec_findings = _check_codecs(path, node, itemsize, chunk_shape)
     findings += shape_findings + _check_fill(path, node, dtype)
     findings += grid_findings + codec_findings

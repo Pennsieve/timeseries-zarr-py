@@ -1327,6 +1327,140 @@ def _build_time_limit(out: Path) -> Entry:
     )
 
 
+def _write_raw_group(
+    root: ZarrGroup,
+    index: int,
+    grid: npt.NDArray[np.float32],
+    objects: Sequence[GroupChannelAttrs],
+) -> ZarrGroup:
+    """Write a continuous group that holds raw and no level.
+
+    The shape of grid is written as it is, so a grid that does not match
+    objects gives an invalid group.
+    """
+    group = create_group_with_attrs(
+        root, str(index), continuous_group_attrs(RATE_1KHZ, 0, list(objects))
+    )
+    dimensions = ("time", "channel")[: grid.ndim]
+    _write_array(group, "raw", grid, dimensions)
+    return group
+
+
+def _group_objects(count: int) -> list[GroupChannelAttrs]:
+    """Return the channel objects of count channels."""
+    return [
+        GroupChannelAttrs(f"raw-{column}", f"raw-{column}", "uV", None)
+        for column in range(count)
+    ]
+
+
+def _build_rank_1_raw(out: Path) -> Entry:
+    """Write the group whose raw array has one axis."""
+    name = "invalid/rank_1_raw"
+    path = out / name
+    root = open_group(path, root_attrs())
+    grid = _noise(name, 64, 0.0, 100.0)
+    _write_raw_group(root, 0, grid, _group_objects(1))
+    consolidate(root)
+    return _fixture(
+        name,
+        "A continuous group whose raw array has shape (64,). Section 4.1 "
+        "requires a second axis with one column for each channel, so the "
+        "group is the shape that a bundle of a draft of the format held. A "
+        "reader rejects it.",
+        None,
+        findings=[
+            {"path": "0/raw", "section": "4.1", "message_contains": "(*, 1)"}
+        ],
+        reader_rejects=True,
+    )
+
+
+def _build_group_gap(out: Path) -> Entry:
+    """Write the event channel that is named inside a group."""
+    name = "invalid/channel_named_inside_group"
+    path = out / name
+    root = open_group(path, root_attrs())
+    grid = np.stack(
+        [_noise(f"{name}-{column}", 64, 0.0, 100.0) for column in range(3)],
+        axis=1,
+    )
+    _write_raw_group(root, 0, grid, _group_objects(3))
+    columns = EventColumns(
+        np.arange(8, dtype=np.int64) * 1000, label_names=["first", "second"]
+    )
+    _write_event_channel(root, 2, "marks", 3, columns)
+    consolidate(root)
+    return _fixture(
+        name,
+        "A continuous group named 0 that holds 3 channels, followed by an "
+        "event channel named 2. The channels of the group have indices 0, 1, "
+        "and 2, so the next channel group must be named 3 (section 3.2). A "
+        "reader may accept the bundle.",
+        None,
+        findings=[
+            {
+                "path": "2",
+                "section": "3.2",
+                "message_contains": "must be named 3",
+            }
+        ],
+    )
+
+
+def _build_channels_mismatch(out: Path) -> Entry:
+    """Write the group whose channel objects are fewer than the columns."""
+    name = "invalid/channels_shorter_than_raw"
+    path = out / name
+    root = open_group(path, root_attrs())
+    grid = np.stack(
+        [_noise(f"{name}-{column}", 64, 0.0, 100.0) for column in range(3)],
+        axis=1,
+    )
+    _write_raw_group(root, 0, grid, _group_objects(2))
+    consolidate(root)
+    return _fixture(
+        name,
+        "A continuous group whose raw array has 3 columns and whose "
+        "tsz.channels lists 2 channels. Section 6.3 requires one channel "
+        "object for each column of raw. A reader may accept the bundle.",
+        None,
+        findings=[
+            {"path": "0/raw", "section": "4.1", "message_contains": "(*, 2)"}
+        ],
+    )
+
+
+def _build_blosc_typesize(out: Path) -> Entry:
+    """Write the group whose blosc chain declares the wrong typesize."""
+    name = "invalid/blosc_typesize"
+    path = out / name
+    root = open_group(path, root_attrs())
+    grid = _noise(name, 64, 0.0, 100.0)
+    _write_raw_group(root, 0, grid[:, np.newaxis], _group_objects(1))
+    file = path / "0" / "raw" / "zarr.json"
+    document = json.loads(file.read_text(encoding="utf-8"))
+    inner = document["codecs"][0]["configuration"]["codecs"]
+    blosc = next(codec for codec in inner if codec["name"] == "blosc")
+    blosc["configuration"]["typesize"] = 8
+    file.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    consolidate(root)
+    return _fixture(
+        name,
+        "A continuous group whose raw array is float32 and whose blosc "
+        "codec declares typesize 8. Section 7.2 requires the typesize to "
+        "equal the item size, 4 bytes.",
+        None,
+        findings=[
+            {
+                "path": "0/raw",
+                "section": "7.2",
+                "message_contains": "typesize 4",
+            }
+        ],
+    )
+
+
 BUILDERS: list[Build] = [
     _build_30khz,
     _build_tdt,
@@ -1346,6 +1480,10 @@ BUILDERS: list[Build] = [
     _build_no_consolidated,
     _build_missing_chunk,
     _build_time_limit,
+    _build_rank_1_raw,
+    _build_group_gap,
+    _build_channels_mismatch,
+    _build_blosc_typesize,
 ]
 
 CONVENTIONS = [

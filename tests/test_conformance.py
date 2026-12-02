@@ -125,15 +125,27 @@ def test_a_nonconforming_fixture_yields_its_named_findings(name, full, built):
         assert named["message_contains"] in finding.message
 
 
-def test_a_reader_rejects_a_root_without_consolidated_metadata(built):
-    rejected = [
+REJECTED = {
+    "invalid/no_consolidated_metadata": "consolidated metadata",
+    "invalid/rank_1_raw": "raw must have shape",
+}
+
+
+def test_the_manifest_marks_the_bundles_a_reader_rejects():
+    rejected = {
         entry["path"]
         for entry in FIXTURES.values()
         if entry["reader_must_reject"]
-    ]
-    assert rejected == ["invalid/no_consolidated_metadata"]
-    with pytest.raises(ValueError, match="consolidated metadata"):
-        open_bundle(built / rejected[0])
+    }
+    assert rejected == set(REJECTED)
+
+
+@pytest.mark.parametrize(("name", "message"), sorted(REJECTED.items()))
+def test_a_reader_rejects_the_bundles_that_section_8_2_lists(
+    name, message, built
+):
+    with pytest.raises(ValueError, match=message):
+        open_bundle(built / name)
 
 
 @pytest.mark.parametrize("name", VALUED)

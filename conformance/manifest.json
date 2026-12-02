@@ -9880,6 +9880,62 @@
      "message_contains": "event time"
     }
    ]
+  },
+  "invalid/rank_1_raw": {
+   "path": "invalid/rank_1_raw",
+   "exercises": "A continuous group whose raw array has shape (64,). Section 4.1 requires a second axis with one column for each channel, so the group is the shape that a bundle of a draft of the format held. A reader rejects it.",
+   "version": "1.0",
+   "recording_json": null,
+   "reader_must_reject": true,
+   "findings": [
+    {
+     "path": "0/raw",
+     "section": "4.1",
+     "message_contains": "(*, 1)"
+    }
+   ]
+  },
+  "invalid/channel_named_inside_group": {
+   "path": "invalid/channel_named_inside_group",
+   "exercises": "A continuous group named 0 that holds 3 channels, followed by an event channel named 2. The channels of the group have indices 0, 1, and 2, so the next channel group must be named 3 (section 3.2). A reader may accept the bundle.",
+   "version": "1.0",
+   "recording_json": null,
+   "reader_must_reject": false,
+   "findings": [
+    {
+     "path": "2",
+     "section": "3.2",
+     "message_contains": "must be named 3"
+    }
+   ]
+  },
+  "invalid/channels_shorter_than_raw": {
+   "path": "invalid/channels_shorter_than_raw",
+   "exercises": "A continuous group whose raw array has 3 columns and whose tsz.channels lists 2 channels. Section 6.3 requires one channel object for each column of raw. A reader may accept the bundle.",
+   "version": "1.0",
+   "recording_json": null,
+   "reader_must_reject": false,
+   "findings": [
+    {
+     "path": "0/raw",
+     "section": "4.1",
+     "message_contains": "(*, 2)"
+    }
+   ]
+  },
+  "invalid/blosc_typesize": {
+   "path": "invalid/blosc_typesize",
+   "exercises": "A continuous group whose raw array is float32 and whose blosc codec declares typesize 8. Section 7.2 requires the typesize to equal the item size, 4 bytes.",
+   "version": "1.0",
+   "recording_json": null,
+   "reader_must_reject": false,
+   "findings": [
+    {
+     "path": "0/raw",
+     "section": "7.2",
+     "message_contains": "typesize 4"
+    }
+   ]
   }
  }
 }

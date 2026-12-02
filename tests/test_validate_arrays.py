@@ -119,6 +119,15 @@ def test_every_violation_of_one_array_is_reported(root, tmp_path):
     assert sorted(f.section for f in findings) == ["4.1", "4.1", "7.1", "7.3"]
 
 
+def test_a_shape_of_the_wrong_rank_has_one_finding(root, tmp_path):
+    _make(root, "a", 30)
+    layout, findings = _check(tmp_path, "a", (None, 2))
+    assert layout is None
+    assert [(f.section, f.message) for f in findings] == [
+        ("4.1", "shape is [30] but must be (*, 2)")
+    ]
+
+
 def test_a_group_is_not_an_array(root, tmp_path):
     root.create_group("g")
     layout, findings = _check(tmp_path, "g", (None,))
