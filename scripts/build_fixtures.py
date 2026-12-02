@@ -17,7 +17,7 @@ import shutil
 import sys
 import warnings
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -215,6 +215,8 @@ def _continuous_entry(
     probes: Sequence[int] = (),
     runs: Sequence[Sequence[int]] | None = None,
     with_var: bool = False,
+    group: int | None = None,
+    column: int = 0,
 ) -> Entry:
     """Return the manifest entry of a continuous channel.
 
@@ -228,6 +230,9 @@ def _continuous_entry(
             the last. The level bins that hold them are reported too.
         runs: The expected runs table, or None for a channel without it.
         with_var: Whether each level holds var.
+        group: The name of the channel group, or None for a group of one
+            channel, which is named by the channel index.
+        column: The position of the channel in the arrays of its group.
     """
     length = int(grid.shape[0])
     indices = sorted(
@@ -258,6 +263,8 @@ def _continuous_entry(
         )
     return {
         "index": index,
+        "group": index if group is None else group,
+        "column": column,
         "kind": "continuous",
         "name": name,
         "id": name,
@@ -487,6 +494,273 @@ def _build_empty_continuous(out: Path) -> Entry:
         "channel holds no runs and no levels.",
         np.zeros(0, dtype=np.float32),
         rate_hz=RATE_30KHZ,
+    )
+
+
+GROUP_WINDOW_ROWS = 700
+GROUP_LENGTH = 3000
+GROUP_DROPOUT = (1, 1000)
+"""The column and the row of the NaN sample of the channel-layout group."""
+
+
+class GroupSource:
+    """A multi-channel source over the channels of one group."""
+
+    def __init__(self, channels: Sequence[SignalSource]) -> None:
+        """Hold the channels, which share one length."""
+        self._channels = list(channels)
+
+    def channels(self) -> list[SignalSource]:
+        """Return the channels in channel order."""
+        return self._channels
+
+    def iter_windows(self) -> Iterator[list[npt.NDArray[np.float32]]]:
+        """Yield windows of GROUP_WINDOW_ROWS rows, one block per channel."""
+        length = self._channels[0].num_samples()
+        for start in range(0, length, GROUP_WINDOW_ROWS):
+            stop = min(start + GROUP_WINDOW_ROWS, length)
+            yield [
+                source.read_samples(start, stop) for source in self._channels
+            ]
+
+
+def _group_grids(
+    name: str, count: int, length: int
+) -> list[npt.NDArray[np.float32]]:
+    """Return the samples of count channels of one group."""
+    return [
+        _noise(f"{name}-{column}", length, 10.0 * column, 100.0)
+        for column in range(count)
+    ]
+
+
+def _group_entries(
+    first: int,
+    names: Sequence[str],
+    grids: Sequence[npt.NDArray[np.float32]],
+    *,
+    rate_hz: float,
+    probes: Sequence[int] = (),
+    runs: Sequence[Sequence[int]] | None = None,
+    with_var: bool = False,
+) -> list[Entry]:
+    """Return the manifest entries of the channels of the group named first."""
+    return [
+        _continuous_entry(
+            first + column,
+            grid,
+            name=name,
+            rate_hz=rate_hz,
+            widths=_level_widths(int(grid.shape[0])),
+            probes=probes,
+            runs=runs,
+            with_var=with_var,
+            group=first,
+            column=column,
+        )
+        for column, (name, grid) in enumerate(zip(names, grids, strict=True))
+    ]
+
+
+def _write_group(
+    out: Path,
+    name: str,
+    exercises: str,
+    count: int,
+    opts: WriteOpts,
+    *,
+    length: int = GROUP_LENGTH,
+    probes: Sequence[int] = (),
+    dropout: tuple[int, int] | None = None,
+) -> Entry:
+    """Write a bundle of one continuous group at 1000 Hz through the writer.
+
+    Args:
+        out: The directory that holds the bundle directory.
+        name: The fixture name.
+        exercises: The manifest text of what the fixture exercises.
+        count: The channels of the group.
+        opts: The write options.
+        length: The samples of each channel.
+        probes: Sample indices to report beside the first, middle, and last.
+        dropout: The column and the row of one NaN sample, or None for none.
+    """
+    names = [f"{name}-{column}" for column in range(count)]
+    grids = _group_grids(name, count, length)
+    if dropout is not None:
+        grids[dropout[0]][dropout[1]] = np.nan
+    sources = [
+        SignalSource(grid, label, RATE_1KHZ)
+        for grid, label in zip(grids, names, strict=True)
+    ]
+    write_bundle([GroupSource(sources)], [], output_path=out / name, opts=opts)
+    entries = _group_entries(
+        0,
+        names,
+        grids,
+        rate_hz=RATE_1KHZ,
+        probes=probes,
+        with_var=opts.write_var,
+    )
+    return _fixture(name, exercises, entries)
+
+
+def _build_group_channel_layout(out: Path) -> Entry:
+    """Write the group in the channel layout."""
+    return _write_group(
+        out,
+        "group_channel_layout",
+        "A continuous group of 3 channels at 1000 Hz in the channel layout. "
+        "Every array has chunks of one channel along axis 1. Channel 1 holds "
+        "one NaN sample at index 1000, which enters no statistic of its "
+        "column and leaves the other columns whole.",
+        3,
+        WRITE_OPTS,
+        probes=(GROUP_DROPOUT[1] - 1, GROUP_DROPOUT[1], GROUP_DROPOUT[1] + 1),
+        dropout=GROUP_DROPOUT,
+    )
+
+
+def _build_group_zstd(out: Path) -> Entry:
+    """Write the group of the plain zstd chain."""
+    opts = replace(WRITE_OPTS, layout="time", compressor="zstd", write_var=True)
+    return _write_group(
+        out,
+        "group_zstd",
+        "A continuous group of 4 channels at 1000 Hz in the time layout. "
+        "Chunks hold 256 samples of 4 channels. Every array uses the zstd "
+        "chain, with no blosc codec, and every level holds var.",
+        4,
+        opts,
+    )
+
+
+def _build_group_blosc_lz4(out: Path) -> Entry:
+    """Write the group of blosc with lz4 and a narrow chunk."""
+    opts = replace(
+        WRITE_OPTS,
+        layout="time",
+        compressor="blosc-lz4",
+        channels_per_chunk=2,
+    )
+    return _write_group(
+        out,
+        "group_blosc_lz4",
+        "A continuous group of 5 channels at 1000 Hz in the time layout "
+        "with chunks of 2 channels, so the last chunk of a row holds one "
+        "channel and one column of padding. Every array uses blosc with "
+        "cname lz4.",
+        5,
+        opts,
+        length=1500,
+    )
+
+
+def _build_group_time_runs(out: Path) -> Entry:
+    """Write the time-layout group of ten channels that share runs."""
+    name = "group_time_layout_runs"
+    count = 10
+    length = RUN_TABLE[-1][0] + RUN_TABLE[-1][1]
+    names = [f"{name}-{column}" for column in range(count)]
+    sources: list[RunsSource] = []
+    grids: list[npt.NDArray[np.float32]] = []
+    for label in names:
+        rng = _generator(label)
+        parts = [
+            (100.0 * (index + 1) + 8.0 * rng.standard_normal(samples)).astype(
+                np.float32
+            )
+            for index, (_, samples, _) in enumerate(RUN_TABLE)
+        ]
+        sources.append(
+            RunsSource(
+                [
+                    (row[2], part)
+                    for row, part in zip(RUN_TABLE, parts, strict=True)
+                ],
+                label,
+                RATE_1KHZ,
+            )
+        )
+        grid = np.full(length, np.nan, dtype=np.float32)
+        for (first, samples, _), part in zip(RUN_TABLE, parts, strict=True):
+            grid[first : first + samples] = part
+        grids.append(grid)
+    opts = replace(WRITE_OPTS, layout="time")
+    write_bundle([GroupSource(sources)], [], output_path=out / name, opts=opts)
+    entries = _group_entries(
+        0,
+        names,
+        grids,
+        rate_hz=RATE_1KHZ,
+        probes=(1499, 1500, 2200),
+        runs=RUN_TABLE,
+    )
+    return _fixture(
+        name,
+        "A continuous group of 10 channels at 1000 Hz in the time layout "
+        "with the runs of continuous_runs. Chunks hold 256 samples of 8 "
+        "channels, so each shard is 16 columns wide and the second chunk of "
+        "a row holds 2 channels. The channels share one runs table, and "
+        "each pause holds NaN in every column.",
+        entries,
+    )
+
+
+GROUP_RATES = (RATE_1KHZ, RATE_2KHZ)
+GROUP_COUNTS = (3, 2)
+GROUP_EVENT_COUNT = 12
+
+
+def _build_group_two_rates(out: Path) -> Entry:
+    """Write two groups at two rates and an event channel after them."""
+    name = "groups_two_rates_events"
+    first = 0
+    sources: list[GroupSource] = []
+    entries: list[Entry] = []
+    for rate_hz, count in zip(GROUP_RATES, GROUP_COUNTS, strict=True):
+        label = f"{name}-{first}"
+        length = int(2.5 * rate_hz)
+        names = [f"{label}-{column}" for column in range(count)]
+        grids = _group_grids(label, count, length)
+        sources.append(
+            GroupSource(
+                [
+                    SignalSource(grid, channel, rate_hz)
+                    for grid, channel in zip(grids, names, strict=True)
+                ]
+            )
+        )
+        entries += _group_entries(
+            first, names, grids, rate_hz=rate_hz, probes=(length - 2,)
+        )
+        first += count
+    opts = replace(WRITE_OPTS, layout="time", inner_len=None)
+    path = out / name
+    write_bundle(sources, [], output_path=path, opts=opts)
+    root = zarr.open_group(path, mode="r+", use_consolidated=False)
+    index = np.arange(GROUP_EVENT_COUNT)
+    columns = EventColumns(
+        (50_000 * index + (index * index % 5) * 1000).astype(np.int64),
+        label_names=["first", "second"],
+        labels=(index % 2).astype(np.uint16),
+        channel_sets=[
+            sorted({int(i % first)} | ({0} if i % 3 == 0 else set()))
+            for i in index
+        ],
+        count_periods=(100_000,),
+    )
+    entries.append(_write_event_channel(root, first, "marks", first, columns))
+    consolidate(root)
+    return _fixture(
+        name,
+        "Two continuous groups and an event channel. Group 0 holds 3 "
+        "channels at 1000 Hz and group 3 holds 2 channels at 2000 Hz, so "
+        "group 3 is named 0 + 3. The event channel is named 5 and its "
+        "channels column is 1 byte wide for 5 channels. The raw chunks hold "
+        "2 seconds of samples, 2000 rows in group 0 and 4000 rows in group "
+        "3.",
+        entries,
     )
 
 
@@ -1061,6 +1335,11 @@ BUILDERS: list[Build] = [
     _build_dropout,
     _build_dc_offset,
     _build_empty_continuous,
+    _build_group_channel_layout,
+    _build_group_time_runs,
+    _build_group_two_rates,
+    _build_group_zstd,
+    _build_group_blosc_lz4,
     _build_empty_events,
     _build_events,
     _build_extension,
@@ -1076,6 +1355,9 @@ CONVENTIONS = [
     "compare within 2^-20 relative.",
     "period_us of a level is the value of the level attribute, and "
     "samples_per_bin is the width s_k of section 4.3.",
+    "group is the name of the channel group that holds a continuous channel, "
+    "and column is the position of the channel along axis 1 of the arrays of "
+    "its group. The index of the channel is group + column.",
     "columns lists the per-event columns of an event channel other than "
     "events, in the order of section 5.1.",
     "recording_json is the content of recording.json, or null when the "

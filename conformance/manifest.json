@@ -5,6 +5,7 @@
   "A null number stands for NaN. No fixture holds an infinity.",
   "min, max, count, and the integer values compare exactly. mean and var compare within 2^-20 relative.",
   "period_us of a level is the value of the level attribute, and samples_per_bin is the width s_k of section 4.3.",
+  "group is the name of the channel group that holds a continuous channel, and column is the position of the channel along axis 1 of the arrays of its group. The index of the channel is group + column.",
   "columns lists the per-event columns of an event channel other than events, in the order of section 5.1.",
   "recording_json is the content of recording.json, or null when the bundle has none.",
   "findings lists what full validation reports, as a path, a section, and a fragment of the message. A conforming bundle has none.",
@@ -22,6 +23,8 @@
    "channels": [
     {
      "index": 0,
+     "group": 0,
+     "column": 0,
      "kind": "continuous",
      "name": "continuous_30khz",
      "id": "continuous_30khz",
@@ -261,6 +264,8 @@
    "channels": [
     {
      "index": 0,
+     "group": 0,
+     "column": 0,
      "kind": "continuous",
      "name": "continuous_24414hz",
      "id": "continuous_24414hz",
@@ -500,6 +505,8 @@
    "channels": [
     {
      "index": 0,
+     "group": 0,
+     "column": 0,
      "kind": "continuous",
      "name": "continuous_ladder",
      "id": "continuous_ladder",
@@ -712,6 +719,8 @@
    "channels": [
     {
      "index": 0,
+     "group": 0,
+     "column": 0,
      "kind": "continuous",
      "name": "continuous_runs",
      "id": "continuous_runs",
@@ -1083,6 +1092,8 @@
    "channels": [
     {
      "index": 0,
+     "group": 0,
+     "column": 0,
      "kind": "continuous",
      "name": "continuous_dropout",
      "id": "continuous_dropout",
@@ -1362,6 +1373,8 @@
    "channels": [
     {
      "index": 0,
+     "group": 0,
+     "column": 0,
      "kind": "continuous",
      "name": "continuous_dc_offset",
      "id": "continuous_dc_offset",
@@ -1616,6 +1629,8 @@
    "channels": [
     {
      "index": 0,
+     "group": 0,
+     "column": 0,
      "kind": "continuous",
      "name": "continuous_empty",
      "id": "continuous_empty",
@@ -1626,6 +1641,6834 @@
      "runs": null,
      "samples": [],
      "levels": []
+    }
+   ]
+  },
+  "group_channel_layout": {
+   "path": "group_channel_layout",
+   "exercises": "A continuous group of 3 channels at 1000 Hz in the channel layout. Every array has chunks of one channel along axis 1. Channel 1 holds one NaN sample at index 1000, which enters no statistic of its column and leaves the other columns whole.",
+   "version": "1.0",
+   "recording_json": null,
+   "reader_must_reject": false,
+   "findings": [],
+   "channel_count": 3,
+   "channels": [
+    {
+     "index": 0,
+     "group": 0,
+     "column": 0,
+     "kind": "continuous",
+     "name": "group_channel_layout-0",
+     "id": "group_channel_layout-0",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 3000,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": -115.9310531616211
+      },
+      {
+       "index": 1,
+       "value": 93.91107940673828
+      },
+      {
+       "index": 999,
+       "value": 77.7481689453125
+      },
+      {
+       "index": 1000,
+       "value": 10.039765357971191
+      },
+      {
+       "index": 1001,
+       "value": 168.91078186035156
+      },
+      {
+       "index": 1500,
+       "value": 79.14665985107422
+      },
+      {
+       "index": 2999,
+       "value": -11.612786293029785
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 750,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -181.15931701660156,
+         "max": 93.91107940673828,
+         "mean": -38.524489402770996
+        },
+        {
+         "index": 249,
+         "count": 4,
+         "min": -109.2929458618164,
+         "max": 86.59754180908203,
+         "mean": 11.51144814491272
+        },
+        {
+         "index": 250,
+         "count": 4,
+         "min": -42.42860794067383,
+         "max": 168.91078186035156,
+         "mean": 50.16421818733215
+        },
+        {
+         "index": 375,
+         "count": 4,
+         "min": -185.3748779296875,
+         "max": 103.5508804321289,
+         "mean": -9.451358795166016
+        },
+        {
+         "index": 749,
+         "count": 4,
+         "min": -164.77243041992188,
+         "max": 48.49662399291992,
+         "mean": -23.000901460647583
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 188,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -235.80348205566406,
+         "max": 193.4004364013672,
+         "mean": -3.4148049354553223
+        },
+        {
+         "index": 62,
+         "count": 16,
+         "min": -185.46836853027344,
+         "max": 219.78909301757812,
+         "mean": 10.173928380012512
+        },
+        {
+         "index": 94,
+         "count": 16,
+         "min": -139.87782287597656,
+         "max": 238.5481414794922,
+         "mean": -9.930077940225601
+        },
+        {
+         "index": 187,
+         "count": 8,
+         "min": -164.77243041992188,
+         "max": 98.07461547851562,
+         "mean": -20.01474440097809
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 47,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -235.80348205566406,
+         "max": 425.2351379394531,
+         "mean": 2.735315188765526
+        },
+        {
+         "index": 15,
+         "count": 64,
+         "min": -185.46836853027344,
+         "max": 324.3978576660156,
+         "mean": 14.423610549420118
+        },
+        {
+         "index": 23,
+         "count": 64,
+         "min": -236.43759155273438,
+         "max": 238.5481414794922,
+         "mean": 0.017431795597076416
+        },
+        {
+         "index": 46,
+         "count": 56,
+         "min": -242.6571502685547,
+         "max": 300.7291259765625,
+         "mean": -5.0252542580877035
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 12,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -235.80348205566406,
+         "max": 425.2351379394531,
+         "mean": 8.518730191513896
+        },
+        {
+         "index": 3,
+         "count": 256,
+         "min": -257.2596740722656,
+         "max": 324.3978576660156,
+         "mean": 10.10214623704087
+        },
+        {
+         "index": 6,
+         "count": 256,
+         "min": -276.5020751953125,
+         "max": 276.44091796875,
+         "mean": 0.42907461093273014
+        },
+        {
+         "index": 11,
+         "count": 184,
+         "min": -242.6571502685547,
+         "max": 324.4101867675781,
+         "mean": -5.81261183127113
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -341.62408447265625,
+         "max": 425.2351379394531,
+         "mean": 5.325369719445007
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -286.3951416015625,
+         "max": 317.7840270996094,
+         "mean": 3.926461801713458
+        },
+        {
+         "index": 2,
+         "count": 952,
+         "min": -322.5738220214844,
+         "max": 324.4101867675781,
+         "mean": 2.089030300575199
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 1,
+     "group": 0,
+     "column": 1,
+     "kind": "continuous",
+     "name": "group_channel_layout-1",
+     "id": "group_channel_layout-1",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 3000,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 70.110107421875
+      },
+      {
+       "index": 1,
+       "value": 36.71542739868164
+      },
+      {
+       "index": 999,
+       "value": -125.81858825683594
+      },
+      {
+       "index": 1000,
+       "value": null
+      },
+      {
+       "index": 1001,
+       "value": -27.65642738342285
+      },
+      {
+       "index": 1500,
+       "value": 106.58045959472656
+      },
+      {
+       "index": 2999,
+       "value": 14.470451354980469
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 750,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -128.07057189941406,
+         "max": 70.110107421875,
+         "mean": -1.0699453353881836
+        },
+        {
+         "index": 249,
+         "count": 4,
+         "min": -125.81858825683594,
+         "max": 224.17886352539062,
+         "mean": 39.93507099151611
+        },
+        {
+         "index": 250,
+         "count": 3,
+         "min": -272.2669982910156,
+         "max": 12.098971366882324,
+         "mean": -95.94148476918538
+        },
+        {
+         "index": 375,
+         "count": 4,
+         "min": -93.79242706298828,
+         "max": 106.58045959472656,
+         "mean": 25.054279565811157
+        },
+        {
+         "index": 749,
+         "count": 4,
+         "min": -86.4058837890625,
+         "max": 290.1674499511719,
+         "mean": 87.33474922180176
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 188,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -136.06961059570312,
+         "max": 152.63421630859375,
+         "mean": 18.21344432234764
+        },
+        {
+         "index": 62,
+         "count": 15,
+         "min": -272.2669982910156,
+         "max": 224.17886352539062,
+         "mean": -1.9302115122477213
+        },
+        {
+         "index": 94,
+         "count": 16,
+         "min": -64.92603302001953,
+         "max": 300.538818359375,
+         "mean": 7.646921634674072
+        },
+        {
+         "index": 187,
+         "count": 8,
+         "min": -86.4058837890625,
+         "max": 290.1674499511719,
+         "mean": 63.398717403411865
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 47,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -262.02105712890625,
+         "max": 227.18646240234375,
+         "mean": 4.636128654121421
+        },
+        {
+         "index": 15,
+         "count": 63,
+         "min": -272.2669982910156,
+         "max": 224.17886352539062,
+         "mean": 35.03849355001298
+        },
+        {
+         "index": 23,
+         "count": 64,
+         "min": -193.47544860839844,
+         "max": 300.538818359375,
+         "mean": -9.170059747993946
+        },
+        {
+         "index": 46,
+         "count": 56,
+         "min": -240.14907836914062,
+         "max": 290.1674499511719,
+         "mean": 5.917103243725641
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 12,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -308.5107421875,
+         "max": 253.2781982421875,
+         "mean": 1.7513838602171745
+        },
+        {
+         "index": 3,
+         "count": 255,
+         "min": -272.2669982910156,
+         "max": 333.0218505859375,
+         "mean": 25.595514377425697
+        },
+        {
+         "index": 6,
+         "count": 256,
+         "min": -350.56829833984375,
+         "max": 257.137451171875,
+         "mean": 9.042733093257993
+        },
+        {
+         "index": 11,
+         "count": 184,
+         "min": -255.08709716796875,
+         "max": 290.1674499511719,
+         "mean": 19.63144495837522
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1023,
+         "min": -402.6999816894531,
+         "max": 373.7422790527344,
+         "mean": 9.633742857589692
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -350.56829833984375,
+         "max": 305.9543151855469,
+         "mean": 12.186138059012592
+        },
+        {
+         "index": 2,
+         "count": 952,
+         "min": -364.1309509277344,
+         "max": 298.11578369140625,
+         "mean": 11.542884257342765
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 2,
+     "group": 0,
+     "column": 2,
+     "kind": "continuous",
+     "name": "group_channel_layout-2",
+     "id": "group_channel_layout-2",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 3000,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 115.72218322753906
+      },
+      {
+       "index": 1,
+       "value": -56.108028411865234
+      },
+      {
+       "index": 999,
+       "value": 33.563819885253906
+      },
+      {
+       "index": 1000,
+       "value": -46.703765869140625
+      },
+      {
+       "index": 1001,
+       "value": -53.50346755981445
+      },
+      {
+       "index": 1500,
+       "value": 51.79109191894531
+      },
+      {
+       "index": 2999,
+       "value": -1.1587339639663696
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 750,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -136.702880859375,
+         "max": 115.72218322753906,
+         "mean": -34.05289077758789
+        },
+        {
+         "index": 249,
+         "count": 4,
+         "min": -105.47509765625,
+         "max": 33.563819885253906,
+         "mean": -47.96174907684326
+        },
+        {
+         "index": 250,
+         "count": 4,
+         "min": -53.50346755981445,
+         "max": 27.887170791625977,
+         "mean": -24.665302753448486
+        },
+        {
+         "index": 375,
+         "count": 4,
+         "min": -50.21583557128906,
+         "max": 51.79109191894531,
+         "mean": 17.083443641662598
+        },
+        {
+         "index": 749,
+         "count": 4,
+         "min": -16.36447525024414,
+         "max": 64.2904281616211,
+         "mean": 18.69669708609581
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 188,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -136.702880859375,
+         "max": 115.72218322753906,
+         "mean": -17.49229070544243
+        },
+        {
+         "index": 62,
+         "count": 16,
+         "min": -173.4644317626953,
+         "max": 121.5719223022461,
+         "mean": -23.47626443207264
+        },
+        {
+         "index": 94,
+         "count": 16,
+         "min": -152.74693298339844,
+         "max": 156.42831420898438,
+         "mean": -2.2207715809345245
+        },
+        {
+         "index": 187,
+         "count": 8,
+         "min": -61.28879928588867,
+         "max": 64.2904281616211,
+         "mean": 1.9461635798215866
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 47,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -245.90829467773438,
+         "max": 264.2331237792969,
+         "mean": 15.307152058929205
+        },
+        {
+         "index": 15,
+         "count": 64,
+         "min": -177.1629180908203,
+         "max": 231.8987274169922,
+         "mean": 9.575209721922874
+        },
+        {
+         "index": 23,
+         "count": 64,
+         "min": -152.74693298339844,
+         "max": 222.46348571777344,
+         "mean": 19.97173705464229
+        },
+        {
+         "index": 46,
+         "count": 56,
+         "min": -203.1217041015625,
+         "max": 349.9588317871094,
+         "mean": 42.76569125056267
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 12,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -245.90829467773438,
+         "max": 334.7430114746094,
+         "mean": 26.241852366598323
+        },
+        {
+         "index": 3,
+         "count": 256,
+         "min": -305.2384033203125,
+         "max": 305.2731628417969,
+         "mean": 20.288295162376016
+        },
+        {
+         "index": 6,
+         "count": 256,
+         "min": -258.2451477050781,
+         "max": 293.2410888671875,
+         "mean": 20.227959591080435
+        },
+        {
+         "index": 11,
+         "count": 184,
+         "min": -259.5422058105469,
+         "max": 349.9588317871094,
+         "mean": 26.47703349825157
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -330.4023742675781,
+         "max": 362.1946105957031,
+         "mean": 21.156303961528465
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -328.8988952636719,
+         "max": 362.2015075683594,
+         "mean": 20.580071485531672
+        },
+        {
+         "index": 2,
+         "count": 952,
+         "min": -317.0027770996094,
+         "max": 349.9588317871094,
+         "mean": 21.834008249242892
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "group_time_layout_runs": {
+   "path": "group_time_layout_runs",
+   "exercises": "A continuous group of 10 channels at 1000 Hz in the time layout with the runs of continuous_runs. Chunks hold 256 samples of 8 channels, so each shard is 16 columns wide and the second chunk of a row holds 2 channels. The channels share one runs table, and each pause holds NaN in every column.",
+   "version": "1.0",
+   "recording_json": null,
+   "reader_must_reject": false,
+   "findings": [],
+   "channel_count": 10,
+   "channels": [
+    {
+     "index": 0,
+     "group": 0,
+     "column": 0,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-0",
+     "id": "group_time_layout_runs-0",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 113.28961944580078
+      },
+      {
+       "index": 1,
+       "value": 91.55177307128906
+      },
+      {
+       "index": 1499,
+       "value": 97.7755126953125
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 197.47390747070312
+      },
+      {
+       "index": 3999,
+       "value": 300.1593933105469
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 91.55177307128906,
+         "max": 115.02833557128906,
+         "mean": 106.12176132202148
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 83.82002258300781,
+         "max": 111.42938995361328,
+         "mean": 96.02271270751953
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 188.5518798828125,
+         "max": 197.47390747070312,
+         "mean": 193.85415649414062
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 300.1593933105469,
+         "max": 304.4239501953125,
+         "mean": 301.6347122192383
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 91.55177307128906,
+         "max": 117.93085479736328,
+         "mean": 103.96543407440186
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 79.63212585449219,
+         "max": 111.99059295654297,
+         "mean": 96.75125058492024
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 188.5518798828125,
+         "max": 204.27023315429688,
+         "mean": 196.8780002593994
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 284.7758483886719,
+         "max": 310.6592712402344,
+         "mean": 298.3185214996338
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 86.79460906982422,
+         "max": 119.81629180908203,
+         "mean": 102.97087919712067
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 79.63212585449219,
+         "max": 116.92052459716797,
+         "mean": 98.81224523271833
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 185.68003845214844,
+         "max": 221.11497497558594,
+         "mean": 200.05704727172852
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 284.7758483886719,
+         "max": 312.3165283203125,
+         "mean": 300.3129291534424
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 77.12911987304688,
+         "max": 119.81629180908203,
+         "mean": 100.41516950726509
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 79.63212585449219,
+         "max": 132.2251739501953,
+         "mean": 100.61001645868475
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 182.60443115234375,
+         "max": 221.11497497558594,
+         "mean": 199.4154447408823
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 283.0830993652344,
+         "max": 323.5179748535156,
+         "mean": 299.846941947937
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 76.19233703613281,
+         "max": 120.62429809570312,
+         "mean": 100.10993578284979
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 76.96624755859375,
+         "max": 132.2251739501953,
+         "mean": 100.10248447065594
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 176.12271118164062,
+         "max": 223.22708129882812,
+         "mean": 200.06721484333002
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 180.7042236328125,
+         "max": 323.5179748535156,
+         "mean": 286.20424392305574
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 1,
+     "group": 0,
+     "column": 1,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-1",
+     "id": "group_time_layout_runs-1",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 94.24468231201172
+      },
+      {
+       "index": 1,
+       "value": 115.11636352539062
+      },
+      {
+       "index": 1499,
+       "value": 114.0292739868164
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 191.12591552734375
+      },
+      {
+       "index": 3999,
+       "value": 289.4529724121094
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 94.24468231201172,
+         "max": 115.11636352539062,
+         "mean": 102.1301498413086
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 91.36402130126953,
+         "max": 119.81305694580078,
+         "mean": 106.30185508728027
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 191.12591552734375,
+         "max": 212.14268493652344,
+         "mean": 201.4073486328125
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 289.4529724121094,
+         "max": 309.3280029296875,
+         "mean": 298.0537338256836
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 88.70088958740234,
+         "max": 115.11636352539062,
+         "mean": 101.33584690093994
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 76.72063446044922,
+         "max": 119.81305694580078,
+         "mean": 95.55894088745117
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 182.3061981201172,
+         "max": 212.14268493652344,
+         "mean": 201.28782081604004
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 285.4546203613281,
+         "max": 320.2236022949219,
+         "mean": 299.7061538696289
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 81.29810333251953,
+         "max": 116.70616149902344,
+         "mean": 100.76440691947937
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 76.72063446044922,
+         "max": 122.58308410644531,
+         "mean": 97.61783027648926
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 182.19129943847656,
+         "max": 212.14268493652344,
+         "mean": 199.212841796875
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 285.4546203613281,
+         "max": 320.2236022949219,
+         "mean": 300.16341400146484
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 79.92084503173828,
+         "max": 123.79054260253906,
+         "mean": 99.93058505654335
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 75.80171203613281,
+         "max": 124.01637268066406,
+         "mean": 99.86188742897727
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 176.3401336669922,
+         "max": 220.3970489501953,
+         "mean": 199.1335936326247
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 282.3532409667969,
+         "max": 320.2236022949219,
+         "mean": 300.66585178375243
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 74.65459442138672,
+         "max": 125.12178039550781,
+         "mean": 100.05571762472391
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 74.91796875,
+         "max": 124.01637268066406,
+         "mean": 100.09929483878513
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 176.3401336669922,
+         "max": 221.75465393066406,
+         "mean": 199.56379082006052
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 179.0055694580078,
+         "max": 328.0087585449219,
+         "mean": 286.58821956042584
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 2,
+     "group": 0,
+     "column": 2,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-2",
+     "id": "group_time_layout_runs-2",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 91.08877563476562
+      },
+      {
+       "index": 1,
+       "value": 121.25299072265625
+      },
+      {
+       "index": 1499,
+       "value": 110.06165313720703
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 194.5303192138672
+      },
+      {
+       "index": 3999,
+       "value": 304.9126892089844
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 91.08877563476562,
+         "max": 121.25299072265625,
+         "mean": 105.27120971679688
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 92.24580383300781,
+         "max": 110.06165313720703,
+         "mean": 99.66278457641602
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 194.5303192138672,
+         "max": 201.909912109375,
+         "mean": 198.01728439331055
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 284.5292053222656,
+         "max": 304.9126892089844,
+         "mean": 293.73565673828125
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 91.08877563476562,
+         "max": 121.25299072265625,
+         "mean": 102.13751935958862
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 80.33245086669922,
+         "max": 114.04684448242188,
+         "mean": 95.54714075724284
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 194.5303192138672,
+         "max": 209.77650451660156,
+         "mean": 200.03073692321777
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 283.05780029296875,
+         "max": 315.139892578125,
+         "mean": 299.20466804504395
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 77.2838363647461,
+         "max": 121.25299072265625,
+         "mean": 100.06522059440613
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 80.33245086669922,
+         "max": 114.04684448242188,
+         "mean": 97.62106323242188
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 187.75144958496094,
+         "max": 218.04306030273438,
+         "mean": 200.5735996246338
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 283.05780029296875,
+         "max": 315.4617614746094,
+         "mean": 298.1066780090332
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 77.2838363647461,
+         "max": 121.25299072265625,
+         "mean": 99.95848613977432
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 80.33245086669922,
+         "max": 123.5360336303711,
+         "mean": 99.2656366521662
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 176.87808227539062,
+         "max": 226.289794921875,
+         "mean": 199.5043348165659
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 283.05780029296875,
+         "max": 315.4617614746094,
+         "mean": 299.2633634567261
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 73.6847915649414,
+         "max": 123.17296600341797,
+         "mean": 99.81889282166958
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 78.21395111083984,
+         "max": 127.29792022705078,
+         "mean": 99.75900722151043
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 174.96206665039062,
+         "max": 228.2388916015625,
+         "mean": 199.9448622782296
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 186.6893310546875,
+         "max": 321.5682373046875,
+         "mean": 286.10966420995777
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 3,
+     "group": 0,
+     "column": 3,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-3",
+     "id": "group_time_layout_runs-3",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 86.51339721679688
+      },
+      {
+       "index": 1,
+       "value": 114.79523468017578
+      },
+      {
+       "index": 1499,
+       "value": 100.85639190673828
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 197.6694793701172
+      },
+      {
+       "index": 3999,
+       "value": 306.7503356933594
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 86.51339721679688,
+         "max": 117.95049285888672,
+         "mean": 103.74344635009766
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 79.08222198486328,
+         "max": 100.85639190673828,
+         "mean": 92.97539710998535
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 181.69677734375,
+         "max": 206.35536193847656,
+         "mean": 196.50347518920898
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 286.8479919433594,
+         "max": 306.7503356933594,
+         "mean": 300.75362396240234
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 86.51339721679688,
+         "max": 117.95049285888672,
+         "mean": 102.09700345993042
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 79.08222198486328,
+         "max": 113.59259796142578,
+         "mean": 100.48537890116374
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 181.69677734375,
+         "max": 206.35536193847656,
+         "mean": 198.82495498657227
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 286.8479919433594,
+         "max": 309.721435546875,
+         "mean": 300.3526248931885
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 80.86677551269531,
+         "max": 118.82376098632812,
+         "mean": 101.39579367637634
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 79.08222198486328,
+         "max": 113.59259796142578,
+         "mean": 100.46866362435478
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 181.69677734375,
+         "max": 209.10671997070312,
+         "mean": 197.20612983703614
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 286.8479919433594,
+         "max": 318.7972412109375,
+         "mean": 300.83962535858154
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 79.53242492675781,
+         "max": 125.76216125488281,
+         "mean": 100.26145401597023
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 77.3671646118164,
+         "max": 121.87213134765625,
+         "mean": 100.57498286854137
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 178.97865295410156,
+         "max": 220.3729705810547,
+         "mean": 198.9335319812481
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 280.1407165527344,
+         "max": 321.5556335449219,
+         "mean": 299.93023166656496
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 71.87415313720703,
+         "max": 125.76216125488281,
+         "mean": 100.13263846188784
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 76.89313507080078,
+         "max": 125.41886138916016,
+         "mean": 100.3375472221054
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 171.3235321044922,
+         "max": 220.3729705810547,
+         "mean": 199.79684362498992
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 178.19224548339844,
+         "max": 330.9602355957031,
+         "mean": 286.53138515867033
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 4,
+     "group": 0,
+     "column": 4,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-4",
+     "id": "group_time_layout_runs-4",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 99.0270767211914
+      },
+      {
+       "index": 1,
+       "value": 104.33446502685547
+      },
+      {
+       "index": 1499,
+       "value": 101.34664154052734
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 211.2777557373047
+      },
+      {
+       "index": 3999,
+       "value": 281.7407531738281
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 99.0270767211914,
+         "max": 113.18205261230469,
+         "mean": 105.57915687561035
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 85.74713134765625,
+         "max": 116.63770294189453,
+         "mean": 98.3047103881836
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 197.8684539794922,
+         "max": 211.2777557373047,
+         "mean": 205.16067123413086
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 281.7407531738281,
+         "max": 311.2971496582031,
+         "mean": 297.73255157470703
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 90.01677703857422,
+         "max": 120.7284164428711,
+         "mean": 102.96250820159912
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 85.74713134765625,
+         "max": 116.63770294189453,
+         "mean": 100.19855626424153
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 197.8684539794922,
+         "max": 211.2777557373047,
+         "mean": 203.24956703186035
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 281.7407531738281,
+         "max": 322.0369873046875,
+         "mean": 299.4587459564209
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 78.0703125,
+         "max": 120.7284164428711,
+         "mean": 101.25918185710907
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 85.74713134765625,
+         "max": 116.63770294189453,
+         "mean": 99.43070411682129
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 188.92596435546875,
+         "max": 213.0980224609375,
+         "mean": 201.35629844665527
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 281.7407531738281,
+         "max": 322.68841552734375,
+         "mean": 300.52933406829834
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 78.0703125,
+         "max": 126.0544204711914,
+         "mean": 100.11622098088264
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 79.63932800292969,
+         "max": 123.98786926269531,
+         "mean": 99.51438106190075
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 178.62646484375,
+         "max": 219.06832885742188,
+         "mean": 200.82942786583533
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 278.04937744140625,
+         "max": 323.0535583496094,
+         "mean": 300.2218505859375
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 74.06826782226562,
+         "max": 126.0544204711914,
+         "mean": 100.14141031354666
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 79.63932800292969,
+         "max": 124.82035827636719,
+         "mean": 99.7263044950341
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 173.02020263671875,
+         "max": 222.9174041748047,
+         "mean": 200.44938745411164
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 172.26771545410156,
+         "max": 323.0535583496094,
+         "mean": 286.4411309998611
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 5,
+     "group": 0,
+     "column": 5,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-5",
+     "id": "group_time_layout_runs-5",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 110.80076599121094
+      },
+      {
+       "index": 1,
+       "value": 101.65324401855469
+      },
+      {
+       "index": 1499,
+       "value": 97.80745697021484
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 201.13174438476562
+      },
+      {
+       "index": 3999,
+       "value": 309.1292419433594
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 101.65324401855469,
+         "max": 110.80076599121094,
+         "mean": 105.89380645751953
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 93.29672241210938,
+         "max": 97.81859588623047,
+         "mean": 95.82664489746094
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 193.4467010498047,
+         "max": 202.73574829101562,
+         "mean": 197.80198287963867
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 293.4624328613281,
+         "max": 309.1292419433594,
+         "mean": 301.5176544189453
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 85.9051284790039,
+         "max": 126.34601593017578,
+         "mean": 100.15257835388184
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 88.82174682617188,
+         "max": 110.97163391113281,
+         "mean": 97.6771634419759
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 193.4467010498047,
+         "max": 206.8469696044922,
+         "mean": 200.53260612487793
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 286.43560791015625,
+         "max": 311.4576416015625,
+         "mean": 298.21912384033203
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 83.45008087158203,
+         "max": 126.34601593017578,
+         "mean": 100.44234502315521
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 86.5306167602539,
+         "max": 112.39643096923828,
+         "mean": 97.77890941074916
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 176.13258361816406,
+         "max": 220.5137176513672,
+         "mean": 197.95111236572265
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 286.43560791015625,
+         "max": 311.4576416015625,
+         "mean": 299.6027603149414
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 80.72872924804688,
+         "max": 126.34601593017578,
+         "mean": 100.39147570729256
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 79.53670501708984,
+         "max": 121.99718475341797,
+         "mean": 99.1446776303378
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 176.13258361816406,
+         "max": 220.5137176513672,
+         "mean": 199.69459078862116
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 282.01214599609375,
+         "max": 320.7458190917969,
+         "mean": 299.0491247177124
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 72.865966796875,
+         "max": 126.34601593017578,
+         "mean": 99.85497759282589
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 77.5447769165039,
+         "max": 127.95864868164062,
+         "mean": 99.68717374721496
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 175.22300720214844,
+         "max": 221.52142333984375,
+         "mean": 200.1694210647443
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 180.20736694335938,
+         "max": 322.21148681640625,
+         "mean": 285.8772164377673
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 6,
+     "group": 0,
+     "column": 6,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-6",
+     "id": "group_time_layout_runs-6",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 100.27389526367188
+      },
+      {
+       "index": 1,
+       "value": 98.9090805053711
+      },
+      {
+       "index": 1499,
+       "value": 86.47052001953125
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 213.3931427001953
+      },
+      {
+       "index": 3999,
+       "value": 314.8207092285156
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 96.2314453125,
+         "max": 100.27389526367188,
+         "mean": 98.25997924804688
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 86.47052001953125,
+         "max": 108.4653549194336,
+         "mean": 100.01487731933594
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 196.36953735351562,
+         "max": 213.3931427001953,
+         "mean": 203.79231643676758
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 296.49639892578125,
+         "max": 314.8207092285156,
+         "mean": 304.08704376220703
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 91.55122375488281,
+         "max": 106.60873413085938,
+         "mean": 99.40656995773315
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 80.66837310791016,
+         "max": 112.51438903808594,
+         "mean": 97.47676595052083
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 196.36953735351562,
+         "max": 213.3931427001953,
+         "mean": 203.54034805297852
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 291.3395690917969,
+         "max": 314.8207092285156,
+         "mean": 303.2128314971924
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 83.16352844238281,
+         "max": 113.6378402709961,
+         "mean": 99.23512184619904
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 80.66837310791016,
+         "max": 115.95350646972656,
+         "mean": 98.35390635899135
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 183.08929443359375,
+         "max": 216.08360290527344,
+         "mean": 199.9702507019043
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 282.3529052734375,
+         "max": 314.8207092285156,
+         "mean": 300.3365240097046
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 81.05013275146484,
+         "max": 123.2962875366211,
+         "mean": 100.60756579041481
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 80.44746398925781,
+         "max": 121.04528045654297,
+         "mean": 99.52728833285245
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 183.08929443359375,
+         "max": 221.82615661621094,
+         "mean": 200.0622609945444
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 280.9607849121094,
+         "max": 317.7121276855469,
+         "mean": 299.493105506897
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 72.52344512939453,
+         "max": 127.8080062866211,
+         "mean": 100.22554492205381
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 76.07504272460938,
+         "max": 121.04528045654297,
+         "mean": 99.66220844493193
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 174.9355010986328,
+         "max": 224.3108673095703,
+         "mean": 199.87371605689373
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 174.61138916015625,
+         "max": 322.84539794921875,
+         "mean": 286.36508963025847
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 7,
+     "group": 0,
+     "column": 7,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-7",
+     "id": "group_time_layout_runs-7",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 82.92870330810547
+      },
+      {
+       "index": 1,
+       "value": 86.48289489746094
+      },
+      {
+       "index": 1499,
+       "value": 96.44181060791016
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 206.92193603515625
+      },
+      {
+       "index": 3999,
+       "value": 303.5760498046875
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 82.92870330810547,
+         "max": 101.85598754882812,
+         "mean": 92.08905982971191
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 92.8218994140625,
+         "max": 96.44181060791016,
+         "mean": 94.443359375
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 192.86639404296875,
+         "max": 222.21217346191406,
+         "mean": 207.28596115112305
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 294.82464599609375,
+         "max": 309.3810729980469,
+         "mean": 300.6638412475586
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 82.92870330810547,
+         "max": 109.64080047607422,
+         "mean": 98.21826028823853
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 86.08351135253906,
+         "max": 110.42088317871094,
+         "mean": 97.10202026367188
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 189.95278930664062,
+         "max": 222.21217346191406,
+         "mean": 202.91031074523926
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 291.3362731933594,
+         "max": 312.30523681640625,
+         "mean": 300.48285484313965
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 82.92870330810547,
+         "max": 115.12496948242188,
+         "mean": 99.10960173606873
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 86.08351135253906,
+         "max": 113.589111328125,
+         "mean": 100.02638735089984
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 183.8883056640625,
+         "max": 222.21217346191406,
+         "mean": 199.37129440307618
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 283.4465026855469,
+         "max": 318.3809509277344,
+         "mean": 301.1942548751831
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 77.92483520507812,
+         "max": 125.76737976074219,
+         "mean": 100.16661995649338
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 79.3709487915039,
+         "max": 123.5101547241211,
+         "mean": 100.6395154432817
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 171.54904174804688,
+         "max": 222.21217346191406,
+         "mean": 199.49222007164587
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 282.18304443359375,
+         "max": 320.04010009765625,
+         "mean": 300.46255073547366
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 75.66702270507812,
+         "max": 125.76737976074219,
+         "mean": 99.94010938704014
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 76.7904281616211,
+         "max": 123.5101547241211,
+         "mean": 100.12046938984334
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 171.54904174804688,
+         "max": 222.21217346191406,
+         "mean": 199.6570252584755
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 179.24847412109375,
+         "max": 323.3375549316406,
+         "mean": 286.1518929744589
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 8,
+     "group": 0,
+     "column": 8,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-8",
+     "id": "group_time_layout_runs-8",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 96.6437759399414
+      },
+      {
+       "index": 1,
+       "value": 106.1193618774414
+      },
+      {
+       "index": 1499,
+       "value": 104.55210876464844
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 214.9683837890625
+      },
+      {
+       "index": 3999,
+       "value": 310.5136413574219
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 90.56958770751953,
+         "max": 111.13756561279297,
+         "mean": 101.11757278442383
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 95.02328491210938,
+         "max": 115.91048431396484,
+         "mean": 103.71746253967285
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 188.5209197998047,
+         "max": 214.9683837890625,
+         "mean": 201.04015731811523
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 296.31134033203125,
+         "max": 310.5136413574219,
+         "mean": 303.1397171020508
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 89.90126037597656,
+         "max": 115.16983032226562,
+         "mean": 102.57889604568481
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 92.2156753540039,
+         "max": 118.927490234375,
+         "mean": 104.4466012318929
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 187.3720703125,
+         "max": 214.9683837890625,
+         "mean": 198.1863784790039
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 286.0390625,
+         "max": 316.37750244140625,
+         "mean": 300.2590217590332
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 83.32953643798828,
+         "max": 115.16983032226562,
+         "mean": 99.77108883857727
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 75.46353912353516,
+         "max": 118.927490234375,
+         "mean": 101.47076334272113
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 186.1563262939453,
+         "max": 222.66561889648438,
+         "mean": 201.18561782836915
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 286.0390625,
+         "max": 316.37750244140625,
+         "mean": 300.7146339416504
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 74.9847412109375,
+         "max": 119.97562408447266,
+         "mean": 99.94561722874641
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 75.46353912353516,
+         "max": 123.849853515625,
+         "mean": 99.88978861028498
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 186.1563262939453,
+         "max": 222.66561889648438,
+         "mean": 200.25878818218524
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 277.936279296875,
+         "max": 320.2865905761719,
+         "mean": 300.3409719467163
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 74.53658294677734,
+         "max": 123.83810424804688,
+         "mean": 100.33783067762852
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 73.5631103515625,
+         "max": 123.849853515625,
+         "mean": 100.30251930942055
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 172.3529510498047,
+         "max": 236.19915771484375,
+         "mean": 199.8925499347372
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 176.53118896484375,
+         "max": 324.3753967285156,
+         "mean": 286.22664491061505
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 9,
+     "group": 0,
+     "column": 9,
+     "kind": "continuous",
+     "name": "group_time_layout_runs-9",
+     "id": "group_time_layout_runs-9",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 4000,
+     "runs": [
+      [
+       0,
+       1500,
+       0
+      ],
+      [
+       2200,
+       1000,
+       2200400
+      ],
+      [
+       3200,
+       800,
+       3200450
+      ]
+     ],
+     "samples": [
+      {
+       "index": 0,
+       "value": 96.8593521118164
+      },
+      {
+       "index": 1,
+       "value": 94.84822082519531
+      },
+      {
+       "index": 1499,
+       "value": 98.73849487304688
+      },
+      {
+       "index": 1500,
+       "value": null
+      },
+      {
+       "index": 2000,
+       "value": null
+      },
+      {
+       "index": 2200,
+       "value": 201.89202880859375
+      },
+      {
+       "index": 3999,
+       "value": 289.48858642578125
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 1000,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 94.84822082519531,
+         "max": 108.20621490478516,
+         "mean": 100.7447509765625
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 81.42517852783203,
+         "max": 111.34485626220703,
+         "mean": 96.92964172363281
+        },
+        {
+         "index": 375,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 500,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 550,
+         "count": 4,
+         "min": 190.2197265625,
+         "max": 201.89202880859375,
+         "mean": 197.5638771057129
+        },
+        {
+         "index": 999,
+         "count": 4,
+         "min": 289.48858642578125,
+         "max": 304.9620666503906,
+         "mean": 296.93216705322266
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": 88.67235565185547,
+         "max": 110.10795593261719,
+         "mean": 99.13698530197144
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": 81.42517852783203,
+         "max": 118.86293029785156,
+         "mean": 101.16787274678548
+        },
+        {
+         "index": 125,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 137,
+         "count": 8,
+         "min": 190.2197265625,
+         "max": 208.2525634765625,
+         "mean": 200.21197319030762
+        },
+        {
+         "index": 249,
+         "count": 16,
+         "min": 283.6557312011719,
+         "max": 313.2323303222656,
+         "mean": 298.4965572357178
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 63,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": 84.20752716064453,
+         "max": 119.45375061035156,
+         "mean": 100.53561913967133
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": 81.42517852783203,
+         "max": 118.86293029785156,
+         "mean": 101.16539818899972
+        },
+        {
+         "index": 31,
+         "count": 0,
+         "min": null,
+         "max": null,
+         "mean": null
+        },
+        {
+         "index": 34,
+         "count": 40,
+         "min": 187.96914672851562,
+         "max": 221.88299560546875,
+         "mean": 200.30375289916992
+        },
+        {
+         "index": 62,
+         "count": 32,
+         "min": 283.6557312011719,
+         "max": 315.8877868652344,
+         "mean": 299.2354221343994
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 16,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": 74.74230194091797,
+         "max": 121.10261535644531,
+         "mean": 100.79903787374496
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": 80.14666748046875,
+         "max": 118.86293029785156,
+         "mean": 99.90192506963557
+        },
+        {
+         "index": 8,
+         "count": 104,
+         "min": 183.15892028808594,
+         "max": 221.88299560546875,
+         "mean": 199.83806008559006
+        },
+        {
+         "index": 15,
+         "count": 160,
+         "min": 273.4158020019531,
+         "max": 327.2065124511719,
+         "mean": 300.16610260009764
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 4,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": 71.343505859375,
+         "max": 124.60035705566406,
+         "mean": 100.09050863981247
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": 75.80880737304688,
+         "max": 122.31070709228516,
+         "mean": 100.13448159033511
+        },
+        {
+         "index": 2,
+         "count": 872,
+         "min": 174.4711456298828,
+         "max": 226.76759338378906,
+         "mean": 199.8502194115875
+        },
+        {
+         "index": 3,
+         "count": 928,
+         "min": 181.53033447265625,
+         "max": 327.2065124511719,
+         "mean": 286.35244280716466
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "groups_two_rates_events": {
+   "path": "groups_two_rates_events",
+   "exercises": "Two continuous groups and an event channel. Group 0 holds 3 channels at 1000 Hz and group 3 holds 2 channels at 2000 Hz, so group 3 is named 0 + 3. The event channel is named 5 and its channels column is 1 byte wide for 5 channels. The raw chunks hold 2 seconds of samples, 2000 rows in group 0 and 4000 rows in group 3.",
+   "version": "1.0",
+   "recording_json": null,
+   "reader_must_reject": false,
+   "findings": [],
+   "channel_count": 6,
+   "channels": [
+    {
+     "index": 0,
+     "group": 0,
+     "column": 0,
+     "kind": "continuous",
+     "name": "groups_two_rates_events-0-0",
+     "id": "groups_two_rates_events-0-0",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 2500,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 58.42345428466797
+      },
+      {
+       "index": 1,
+       "value": -209.98733520507812
+      },
+      {
+       "index": 1250,
+       "value": 58.589691162109375
+      },
+      {
+       "index": 2498,
+       "value": 52.83234405517578
+      },
+      {
+       "index": 2499,
+       "value": -18.55182647705078
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 625,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -209.98733520507812,
+         "max": 58.42345428466797,
+         "mean": -51.25704288482666
+        },
+        {
+         "index": 312,
+         "count": 4,
+         "min": -54.10013198852539,
+         "max": 134.28860473632812,
+         "mean": 56.09596347808838
+        },
+        {
+         "index": 624,
+         "count": 4,
+         "min": -152.4226531982422,
+         "max": 104.93024444580078,
+         "mean": -3.3029727935791016
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 157,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -209.98733520507812,
+         "max": 103.1409683227539,
+         "mean": -33.70117509365082
+        },
+        {
+         "index": 78,
+         "count": 16,
+         "min": -368.16400146484375,
+         "max": 163.775146484375,
+         "mean": 13.388754040002823
+        },
+        {
+         "index": 156,
+         "count": 4,
+         "min": -152.4226531982422,
+         "max": 104.93024444580078,
+         "mean": -3.3029727935791016
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 40,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -260.7305603027344,
+         "max": 241.12315368652344,
+         "mean": -8.856633587740362
+        },
+        {
+         "index": 20,
+         "count": 64,
+         "min": -289.1949157714844,
+         "max": 328.4133605957031,
+         "mean": -24.493505910038948
+        },
+        {
+         "index": 39,
+         "count": 4,
+         "min": -152.4226531982422,
+         "max": 104.93024444580078,
+         "mean": -3.3029727935791016
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 10,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -288.294921875,
+         "max": 308.4762268066406,
+         "mean": -5.941158132496639
+        },
+        {
+         "index": 5,
+         "count": 256,
+         "min": -289.1949157714844,
+         "max": 328.4133605957031,
+         "mean": -0.3765627408938599
+        },
+        {
+         "index": 9,
+         "count": 196,
+         "min": -232.36904907226562,
+         "max": 319.9819641113281,
+         "mean": -2.6380570548757607
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -303.0848693847656,
+         "max": 308.4762268066406,
+         "mean": -1.8783638539316598
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -368.16400146484375,
+         "max": 328.4133605957031,
+         "mean": 2.760300515945346
+        },
+        {
+         "index": 2,
+         "count": 452,
+         "min": -311.2586364746094,
+         "max": 338.01800537109375,
+         "mean": -4.251714389062429
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 1,
+     "group": 0,
+     "column": 1,
+     "kind": "continuous",
+     "name": "groups_two_rates_events-0-1",
+     "id": "groups_two_rates_events-0-1",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 2500,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": -5.3118367195129395
+      },
+      {
+       "index": 1,
+       "value": 73.35547637939453
+      },
+      {
+       "index": 1250,
+       "value": 129.66419982910156
+      },
+      {
+       "index": 2498,
+       "value": -24.597990036010742
+      },
+      {
+       "index": 2499,
+       "value": -5.731022834777832
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 625,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -25.621747970581055,
+         "max": 111.52945709228516,
+         "mean": 38.48783719539642
+        },
+        {
+         "index": 312,
+         "count": 4,
+         "min": -118.19095611572266,
+         "max": 219.1094970703125,
+         "mean": 87.60476493835449
+        },
+        {
+         "index": 624,
+         "count": 4,
+         "min": -72.80403900146484,
+         "max": 136.8692626953125,
+         "mean": 8.43405270576477
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 157,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -200.2622833251953,
+         "max": 155.42601013183594,
+         "mean": -4.461716681718826
+        },
+        {
+         "index": 78,
+         "count": 16,
+         "min": -148.08428955078125,
+         "max": 240.7452850341797,
+         "mean": 8.983240969479084
+        },
+        {
+         "index": 156,
+         "count": 4,
+         "min": -72.80403900146484,
+         "max": 136.8692626953125,
+         "mean": 8.43405270576477
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 40,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -200.2622833251953,
+         "max": 219.02638244628906,
+         "mean": 4.049278408288956
+        },
+        {
+         "index": 20,
+         "count": 64,
+         "min": -245.2178955078125,
+         "max": 242.28692626953125,
+         "mean": -8.343288168311119
+        },
+        {
+         "index": 39,
+         "count": 4,
+         "min": -72.80403900146484,
+         "max": 136.8692626953125,
+         "mean": 8.43405270576477
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 10,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -277.8736267089844,
+         "max": 344.3626403808594,
+         "mean": 14.468776745488867
+        },
+        {
+         "index": 5,
+         "count": 256,
+         "min": -277.78076171875,
+         "max": 329.1169738769531,
+         "mean": 11.81316925259307
+        },
+        {
+         "index": 9,
+         "count": 196,
+         "min": -221.1249542236328,
+         "max": 329.4324035644531,
+         "mean": 21.432856575414842
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -356.8504943847656,
+         "max": 344.3626403808594,
+         "mean": 8.189943538367515
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -295.5984191894531,
+         "max": 329.1169738769531,
+         "mean": 6.113091621802596
+        },
+        {
+         "index": 2,
+         "count": 452,
+         "min": -254.98374938964844,
+         "max": 329.4324035644531,
+         "mean": 12.737513294525906
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 2,
+     "group": 0,
+     "column": 2,
+     "kind": "continuous",
+     "name": "groups_two_rates_events-0-2",
+     "id": "groups_two_rates_events-0-2",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 2500,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 193.9573516845703
+      },
+      {
+       "index": 1,
+       "value": 34.9012451171875
+      },
+      {
+       "index": 1250,
+       "value": -154.47433471679688
+      },
+      {
+       "index": 2498,
+       "value": 56.50358963012695
+      },
+      {
+       "index": 2499,
+       "value": 72.83096313476562
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 625,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -49.59117889404297,
+         "max": 193.9573516845703,
+         "mean": 58.51333236694336
+        },
+        {
+         "index": 312,
+         "count": 4,
+         "min": -154.47433471679688,
+         "max": 19.451698303222656,
+         "mean": -42.01924639940262
+        },
+        {
+         "index": 624,
+         "count": 4,
+         "min": -41.75761795043945,
+         "max": 72.83096313476562,
+         "mean": 15.16037130355835
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 157,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -109.69961547851562,
+         "max": 216.5597686767578,
+         "mean": 16.947857171297073
+        },
+        {
+         "index": 78,
+         "count": 16,
+         "min": -156.7964630126953,
+         "max": 125.84193420410156,
+         "mean": 14.665277883410454
+        },
+        {
+         "index": 156,
+         "count": 4,
+         "min": -41.75761795043945,
+         "max": 72.83096313476562,
+         "mean": 15.16037130355835
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 40,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -358.857177734375,
+         "max": 216.5597686767578,
+         "mean": 14.562351442873478
+        },
+        {
+         "index": 20,
+         "count": 64,
+         "min": -267.0439453125,
+         "max": 267.1567687988281,
+         "mean": 32.102275339886546
+        },
+        {
+         "index": 39,
+         "count": 4,
+         "min": -41.75761795043945,
+         "max": 72.83096313476562,
+         "mean": 15.16037130355835
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 10,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -358.857177734375,
+         "max": 253.12896728515625,
+         "mean": 5.004553820705041
+        },
+        {
+         "index": 5,
+         "count": 256,
+         "min": -267.0439453125,
+         "max": 380.9376525878906,
+         "mean": 25.670471255667508
+        },
+        {
+         "index": 9,
+         "count": 196,
+         "min": -297.4094543457031,
+         "max": 354.1092834472656,
+         "mean": 24.121076661105057
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -358.857177734375,
+         "max": 287.53253173828125,
+         "mean": 13.550499444434536
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -300.004150390625,
+         "max": 380.9376525878906,
+         "mean": 23.948418239568127
+        },
+        {
+         "index": 2,
+         "count": 452,
+         "min": -297.4094543457031,
+         "max": 354.1092834472656,
+         "mean": 26.51854138635923
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 3,
+     "group": 3,
+     "column": 0,
+     "kind": "continuous",
+     "name": "groups_two_rates_events-3-0",
+     "id": "groups_two_rates_events-3-0",
+     "unit": "uV",
+     "rate_hz": 2000.0,
+     "offset_us": 0,
+     "num_samples": 5000,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": -65.01056671142578
+      },
+      {
+       "index": 1,
+       "value": 53.14079666137695
+      },
+      {
+       "index": 2500,
+       "value": 38.3868408203125
+      },
+      {
+       "index": 4998,
+       "value": 37.763519287109375
+      },
+      {
+       "index": 4999,
+       "value": -39.66743469238281
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 2000.0,
+       "bins": 1250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -79.06521606445312,
+         "max": 84.24347686767578,
+         "mean": -1.672877311706543
+        },
+        {
+         "index": 625,
+         "count": 4,
+         "min": -27.91851043701172,
+         "max": 38.3868408203125,
+         "mean": -3.2619036436080933
+        },
+        {
+         "index": 1249,
+         "count": 4,
+         "min": -143.32749938964844,
+         "max": 52.5688591003418,
+         "mean": -23.16563892364502
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 8000.0,
+       "bins": 313,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -138.1673583984375,
+         "max": 250.74154663085938,
+         "mean": 38.09753108024597
+        },
+        {
+         "index": 156,
+         "count": 16,
+         "min": -218.17242431640625,
+         "max": 249.31227111816406,
+         "mean": -31.59492926299572
+        },
+        {
+         "index": 312,
+         "count": 8,
+         "min": -155.7457275390625,
+         "max": 52.5688591003418,
+         "mean": -38.49757444858551
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 32000.0,
+       "bins": 79,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -214.53465270996094,
+         "max": 250.74154663085938,
+         "mean": -18.143151495605707
+        },
+        {
+         "index": 39,
+         "count": 64,
+         "min": -234.8892364501953,
+         "max": 249.31227111816406,
+         "mean": 3.1051176600158215
+        },
+        {
+         "index": 78,
+         "count": 8,
+         "min": -155.7457275390625,
+         "max": 52.5688591003418,
+         "mean": -38.49757444858551
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 128000.0,
+       "bins": 20,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -342.6023254394531,
+         "max": 256.8620910644531,
+         "mean": -2.4792482587508857
+        },
+        {
+         "index": 10,
+         "count": 256,
+         "min": -301.55413818359375,
+         "max": 228.622314453125,
+         "mean": -7.491314087703358
+        },
+        {
+         "index": 19,
+         "count": 136,
+         "min": -234.43309020996094,
+         "max": 358.3977355957031,
+         "mean": 11.52444597218624
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 512000.0,
+       "bins": 5,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -344.0129089355469,
+         "max": 335.08282470703125,
+         "mean": -0.5800528406889498
+        },
+        {
+         "index": 2,
+         "count": 1024,
+         "min": -301.55413818359375,
+         "max": 277.3848571777344,
+         "mean": -0.49505935462366324
+        },
+        {
+         "index": 4,
+         "count": 904,
+         "min": -305.97564697265625,
+         "max": 358.3977355957031,
+         "mean": 3.247608041366051
+        }
+       ]
+      },
+      {
+       "level": 6,
+       "samples_per_bin": 4096,
+       "period_us": 2048000.0,
+       "bins": 2,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4096,
+         "min": -344.0129089355469,
+         "max": 348.27508544921875,
+         "mean": -0.8765613915097674
+        },
+        {
+         "index": 1,
+         "count": 904,
+         "min": -305.97564697265625,
+         "max": 358.3977355957031,
+         "mean": 3.247608041366051
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 4,
+     "group": 3,
+     "column": 1,
+     "kind": "continuous",
+     "name": "groups_two_rates_events-3-1",
+     "id": "groups_two_rates_events-3-1",
+     "unit": "uV",
+     "rate_hz": 2000.0,
+     "offset_us": 0,
+     "num_samples": 5000,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": -43.6325569152832
+      },
+      {
+       "index": 1,
+       "value": -170.4224853515625
+      },
+      {
+       "index": 2500,
+       "value": 32.8909912109375
+      },
+      {
+       "index": 4998,
+       "value": 144.8173065185547
+      },
+      {
+       "index": 4999,
+       "value": 18.18453025817871
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 2000.0,
+       "bins": 1250,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -170.4224853515625,
+         "max": 66.1082534790039,
+         "mean": -25.76670265197754
+        },
+        {
+         "index": 625,
+         "count": 4,
+         "min": 24.300073623657227,
+         "max": 133.5423583984375,
+         "mean": 76.4300217628479
+        },
+        {
+         "index": 1249,
+         "count": 4,
+         "min": 18.18453025817871,
+         "max": 144.8173065185547,
+         "mean": 87.99522352218628
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 8000.0,
+       "bins": 313,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -170.4224853515625,
+         "max": 120.00013732910156,
+         "mean": -2.9703288339078426
+        },
+        {
+         "index": 156,
+         "count": 16,
+         "min": -114.04158782958984,
+         "max": 202.34295654296875,
+         "mean": 30.812260329723358
+        },
+        {
+         "index": 312,
+         "count": 8,
+         "min": 18.18453025817871,
+         "max": 144.8173065185547,
+         "mean": 70.27193760871887
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 32000.0,
+       "bins": 79,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -258.8774108886719,
+         "max": 282.6888732910156,
+         "mean": 2.511375450529158
+        },
+        {
+         "index": 39,
+         "count": 64,
+         "min": -243.73194885253906,
+         "max": 217.9114227294922,
+         "mean": -4.072126258164644
+        },
+        {
+         "index": 78,
+         "count": 8,
+         "min": 18.18453025817871,
+         "max": 144.8173065185547,
+         "mean": 70.27193760871887
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 128000.0,
+       "bins": 20,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -271.20489501953125,
+         "max": 325.7182312011719,
+         "mean": 1.2329629580490291
+        },
+        {
+         "index": 10,
+         "count": 256,
+         "min": -334.6435241699219,
+         "max": 269.1470642089844,
+         "mean": 6.78051220625639
+        },
+        {
+         "index": 19,
+         "count": 136,
+         "min": -242.9808349609375,
+         "max": 211.18226623535156,
+         "mean": 14.829655591617612
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 512000.0,
+       "bins": 5,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -311.22064208984375,
+         "max": 325.7182312011719,
+         "mean": 6.112910198473401
+        },
+        {
+         "index": 2,
+         "count": 1024,
+         "min": -334.6435241699219,
+         "max": 301.93780517578125,
+         "mean": 4.332143953986815
+        },
+        {
+         "index": 4,
+         "count": 904,
+         "min": -406.44091796875,
+         "max": 333.9482116699219,
+         "mean": 9.481195567060361
+        }
+       ]
+      },
+      {
+       "level": 6,
+       "samples_per_bin": 4096,
+       "period_us": 2048000.0,
+       "bins": 2,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4096,
+         "min": -334.6435241699219,
+         "max": 357.19525146484375,
+         "mean": 7.781912186720547
+        },
+        {
+         "index": 1,
+         "count": 904,
+         "min": -406.44091796875,
+         "max": 333.9482116699219,
+         "mean": 9.481195567060361
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 5,
+     "kind": "event",
+     "name": "marks",
+     "id": "marks",
+     "unit": "uV",
+     "label_names": [
+      "first",
+      "second"
+     ],
+     "num_labels": 2,
+     "max_duration_us": null,
+     "num_events": 12,
+     "events": [
+      0,
+      51000,
+      104000,
+      154000,
+      201000,
+      250000,
+      301000,
+      354000,
+      404000,
+      451000,
+      500000,
+      551000
+     ],
+     "labels": [
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1
+     ],
+     "channel_bytes": 1,
+     "channels": [
+      [
+       0
+      ],
+      [
+       1
+      ],
+      [
+       2
+      ],
+      [
+       0,
+       3
+      ],
+      [
+       4
+      ],
+      [
+       0
+      ],
+      [
+       0,
+       1
+      ],
+      [
+       2
+      ],
+      [
+       3
+      ],
+      [
+       0,
+       4
+      ],
+      [
+       0
+      ],
+      [
+       1
+      ]
+     ],
+     "columns": [
+      "labels",
+      "channels"
+     ],
+     "count_levels": [
+      {
+       "level": 1,
+       "period_us": 100000,
+       "offset_us": 0,
+       "bins": 6,
+       "count": [
+        [
+         1,
+         1
+        ],
+        [
+         1,
+         1
+        ],
+        [
+         1,
+         1
+        ],
+        [
+         1,
+         1
+        ],
+        [
+         1,
+         1
+        ],
+        [
+         1,
+         1
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "group_zstd": {
+   "path": "group_zstd",
+   "exercises": "A continuous group of 4 channels at 1000 Hz in the time layout. Chunks hold 256 samples of 4 channels. Every array uses the zstd chain, with no blosc codec, and every level holds var.",
+   "version": "1.0",
+   "recording_json": null,
+   "reader_must_reject": false,
+   "findings": [],
+   "channel_count": 4,
+   "channels": [
+    {
+     "index": 0,
+     "group": 0,
+     "column": 0,
+     "kind": "continuous",
+     "name": "group_zstd-0",
+     "id": "group_zstd-0",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 3000,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 141.99624633789062
+      },
+      {
+       "index": 1,
+       "value": -40.85926055908203
+      },
+      {
+       "index": 1500,
+       "value": 230.03330993652344
+      },
+      {
+       "index": 2999,
+       "value": 8.216646194458008
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 750,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -40.85926055908203,
+         "max": 156.76620483398438,
+         "mean": 57.73571586608887,
+         "var": 8450.315954802103
+        },
+        {
+         "index": 375,
+         "count": 4,
+         "min": -16.082468032836914,
+         "max": 230.03330993652344,
+         "mean": 102.77435892820358,
+         "var": 12670.35480662629
+        },
+        {
+         "index": 749,
+         "count": 4,
+         "min": -32.319671630859375,
+         "max": 208.44325256347656,
+         "mean": 80.44652223587036,
+         "var": 9391.364289830464
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 188,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -146.37191772460938,
+         "max": 168.2670135498047,
+         "mean": 7.996280908584595,
+         "var": 10257.359200248085
+        },
+        {
+         "index": 94,
+         "count": 16,
+         "min": -69.18595123291016,
+         "max": 159.58999633789062,
+         "mean": 34.954746425151825,
+         "var": 5134.428008765719
+        },
+        {
+         "index": 187,
+         "count": 8,
+         "min": -162.84475708007812,
+         "max": 208.44325256347656,
+         "mean": 41.655903577804565,
+         "var": 13024.864910152868
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 47,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -290.93817138671875,
+         "max": 193.45191955566406,
+         "mean": -16.97613751143217,
+         "var": 11918.622947958263
+        },
+        {
+         "index": 23,
+         "count": 64,
+         "min": -240.05958557128906,
+         "max": 230.03330993652344,
+         "mean": 9.829333148896694,
+         "var": 11698.936018734144
+        },
+        {
+         "index": 46,
+         "count": 56,
+         "min": -162.84475708007812,
+         "max": 208.44325256347656,
+         "mean": 20.108439824410848,
+         "var": 8679.141477037696
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 12,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -290.93817138671875,
+         "max": 298.1683044433594,
+         "mean": 0.8452156631974503,
+         "var": 11033.914733410726
+        },
+        {
+         "index": 6,
+         "count": 256,
+         "min": -296.87457275390625,
+         "max": 234.96636962890625,
+         "mean": -8.063423638232052,
+         "var": 9902.075799303075
+        },
+        {
+         "index": 11,
+         "count": 184,
+         "min": -259.1032409667969,
+         "max": 221.3811492919922,
+         "mean": -3.393648181920466,
+         "var": 8877.979284672474
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -290.93817138671875,
+         "max": 299.4651794433594,
+         "mean": -2.4810548654168088,
+         "var": 10630.193539013468
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -298.2242736816406,
+         "max": 347.73284912109375,
+         "mean": -1.7051225237664767,
+         "var": 10801.020197295375
+        },
+        {
+         "index": 2,
+         "count": 952,
+         "min": -297.4233093261719,
+         "max": 309.6331481933594,
+         "mean": -2.8044213913850675,
+         "var": 10029.709102669523
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 1,
+     "group": 0,
+     "column": 1,
+     "kind": "continuous",
+     "name": "group_zstd-1",
+     "id": "group_zstd-1",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 3000,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 16.990787506103516
+      },
+      {
+       "index": 1,
+       "value": 25.130964279174805
+      },
+      {
+       "index": 1500,
+       "value": -151.0623016357422
+      },
+      {
+       "index": 2999,
+       "value": 82.6109848022461
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 750,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -53.99953842163086,
+         "max": 25.130964279174805,
+         "mean": -12.951252460479736,
+         "var": 1189.8614417886754
+        },
+        {
+         "index": 375,
+         "count": 4,
+         "min": -151.0623016357422,
+         "max": 139.04757690429688,
+         "mean": -11.873922348022461,
+         "var": 19390.10765228477
+        },
+        {
+         "index": 749,
+         "count": 4,
+         "min": 37.84788513183594,
+         "max": 169.92710876464844,
+         "mean": 95.06599235534668,
+         "var": 2265.035279594198
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 188,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -190.72349548339844,
+         "max": 223.6769256591797,
+         "mean": 5.6857894361019135,
+         "var": 12122.730861179298
+        },
+        {
+         "index": 94,
+         "count": 16,
+         "min": -172.1694793701172,
+         "max": 196.8963623046875,
+         "mean": 15.672106862068176,
+         "var": 10019.881735785944
+        },
+        {
+         "index": 187,
+         "count": 8,
+         "min": -0.06222878396511078,
+         "max": 196.85354614257812,
+         "mean": 88.04088835604489,
+         "var": 3972.3777399873043
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 47,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -190.72349548339844,
+         "max": 223.6769256591797,
+         "mean": 26.71001710963901,
+         "var": 8812.362810036759
+        },
+        {
+         "index": 23,
+         "count": 64,
+         "min": -290.3363037109375,
+         "max": 212.6662139892578,
+         "mean": -11.623298947233707,
+         "var": 13131.932044909296
+        },
+        {
+         "index": 46,
+         "count": 56,
+         "min": -222.5414581298828,
+         "max": 241.591064453125,
+         "mean": 19.69527281554682,
+         "var": 12264.058525786322
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 12,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -312.22039794921875,
+         "max": 319.4367980957031,
+         "mean": 15.059871322562685,
+         "var": 10127.990932503584
+        },
+        {
+         "index": 6,
+         "count": 256,
+         "min": -283.7168884277344,
+         "max": 277.27337646484375,
+         "mean": 15.11054439790314,
+         "var": 9481.93325586267
+        },
+        {
+         "index": 11,
+         "count": 184,
+         "min": -243.33059692382812,
+         "max": 253.65606689453125,
+         "mean": 14.767120229363766,
+         "var": 10514.690912502518
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -312.22039794921875,
+         "max": 319.4367980957031,
+         "mean": 8.686715307521808,
+         "var": 9601.084683737321
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -314.25128173828125,
+         "max": 360.38134765625,
+         "mean": 6.121866001485614,
+         "var": 9639.550866748796
+        },
+        {
+         "index": 2,
+         "count": 952,
+         "min": -316.71746826171875,
+         "max": 293.8467712402344,
+         "mean": 7.829315270954633,
+         "var": 10137.13158625722
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 2,
+     "group": 0,
+     "column": 2,
+     "kind": "continuous",
+     "name": "group_zstd-2",
+     "id": "group_zstd-2",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 3000,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 67.69873046875
+      },
+      {
+       "index": 1,
+       "value": -92.07098388671875
+      },
+      {
+       "index": 1500,
+       "value": -176.83421325683594
+      },
+      {
+       "index": 2999,
+       "value": -85.35208892822266
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 750,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -92.07098388671875,
+         "max": 67.69873046875,
+         "mean": -8.600780487060547,
+         "var": 3254.068233873364
+        },
+        {
+         "index": 375,
+         "count": 4,
+         "min": -176.83421325683594,
+         "max": 106.69062042236328,
+         "mean": 17.972227096557617,
+         "var": 12885.062592604641
+        },
+        {
+         "index": 749,
+         "count": 4,
+         "min": -253.24147033691406,
+         "max": 187.50270080566406,
+         "mean": -46.83278751373291,
+         "var": 24778.40074548245
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 188,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -96.21487426757812,
+         "max": 88.82981872558594,
+         "mean": 11.342115730047226,
+         "var": 3561.7984371900907
+        },
+        {
+         "index": 94,
+         "count": 16,
+         "min": -222.1972198486328,
+         "max": 277.9484558105469,
+         "mean": 18.067459106445312,
+         "var": 15588.419702597923
+        },
+        {
+         "index": 187,
+         "count": 8,
+         "min": -253.24147033691406,
+         "max": 187.50270080566406,
+         "mean": -14.820894986391068,
+         "var": 13535.026956248357
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 47,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -179.95358276367188,
+         "max": 335.5461120605469,
+         "mean": 22.49379722867161,
+         "var": 9566.965659490008
+        },
+        {
+         "index": 23,
+         "count": 64,
+         "min": -283.0996398925781,
+         "max": 316.2361145019531,
+         "mean": 18.765672588720918,
+         "var": 13720.19338673452
+        },
+        {
+         "index": 46,
+         "count": 56,
+         "min": -279.3585205078125,
+         "max": 216.49537658691406,
+         "mean": 39.928040417177336,
+         "var": 11726.76709099728
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 12,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -367.2330322265625,
+         "max": 335.5461120605469,
+         "mean": 19.391339191468433,
+         "var": 10486.755715473018
+        },
+        {
+         "index": 6,
+         "count": 256,
+         "min": -282.6253662109375,
+         "max": 325.41070556640625,
+         "mean": 36.849039290566,
+         "var": 11507.503628624894
+        },
+        {
+         "index": 11,
+         "count": 184,
+         "min": -279.3585205078125,
+         "max": 281.56158447265625,
+         "mean": 24.30962156212848,
+         "var": 10750.389926454995
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -367.2330322265625,
+         "max": 335.5461120605469,
+         "mean": 20.519381647798582,
+         "var": 9757.290374363345
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -295.7041320800781,
+         "max": 358.07659912109375,
+         "mean": 21.10511471198697,
+         "var": 11138.4207473742
+        },
+        {
+         "index": 2,
+         "count": 952,
+         "min": -279.3585205078125,
+         "max": 287.6476745605469,
+         "mean": 21.053373372538346,
+         "var": 9585.167723239681
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 3,
+     "group": 0,
+     "column": 3,
+     "kind": "continuous",
+     "name": "group_zstd-3",
+     "id": "group_zstd-3",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 3000,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 5.932768821716309
+      },
+      {
+       "index": 1,
+       "value": 153.0792999267578
+      },
+      {
+       "index": 1500,
+       "value": 61.553810119628906
+      },
+      {
+       "index": 2999,
+       "value": 190.8494873046875
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 750,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": 5.932768821716309,
+         "max": 153.0792999267578,
+         "mean": 88.54930472373962,
+         "var": 3082.8361032430494
+        },
+        {
+         "index": 375,
+         "count": 4,
+         "min": -69.98936462402344,
+         "max": 61.553810119628906,
+         "mean": 12.258073598146439,
+         "var": 2839.7085700455546
+        },
+        {
+         "index": 749,
+         "count": 4,
+         "min": -159.09861755371094,
+         "max": 190.8494873046875,
+         "mean": 16.3189697265625,
+         "var": 18259.063849471597
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 188,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -185.70578002929688,
+         "max": 153.0792999267578,
+         "mean": 23.361473597586155,
+         "var": 6310.326132198208
+        },
+        {
+         "index": 94,
+         "count": 16,
+         "min": -115.98651885986328,
+         "max": 272.11871337890625,
+         "mean": 59.90508532524109,
+         "var": 10408.467387362969
+        },
+        {
+         "index": 187,
+         "count": 8,
+         "min": -159.09861755371094,
+         "max": 190.8494873046875,
+         "mean": 15.893218219280243,
+         "var": 10666.662672694521
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 47,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -185.70578002929688,
+         "max": 215.84182739257812,
+         "mean": 16.59920051880181,
+         "var": 7934.895593459965
+        },
+        {
+         "index": 23,
+         "count": 64,
+         "min": -191.96974182128906,
+         "max": 272.11871337890625,
+         "mean": 40.074579985812306,
+         "var": 10582.492450818005
+        },
+        {
+         "index": 46,
+         "count": 56,
+         "min": -162.5147247314453,
+         "max": 241.46640014648438,
+         "mean": 29.726161350096977,
+         "var": 9078.004508773296
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 12,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -185.96774291992188,
+         "max": 261.5782470703125,
+         "mean": 17.56599385244772,
+         "var": 8117.266845784943
+        },
+        {
+         "index": 6,
+         "count": 256,
+         "min": -250.30018615722656,
+         "max": 278.2724914550781,
+         "mean": 34.51727633201517,
+         "var": 9492.156565799705
+        },
+        {
+         "index": 11,
+         "count": 184,
+         "min": -254.02647399902344,
+         "max": 245.0293426513672,
+         "mean": 24.304647094529606,
+         "var": 8930.956155641445
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 3,
+       "members": [
+        "minmax",
+        "mean",
+        "count",
+        "var"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -286.0002746582031,
+         "max": 347.9638671875,
+         "mean": 30.96930440903816,
+         "var": 9818.56488461525
+        },
+        {
+         "index": 1,
+         "count": 1024,
+         "min": -277.9757385253906,
+         "max": 297.9594421386719,
+         "mean": 29.465025500060165,
+         "var": 10078.938306286811
+        },
+        {
+         "index": 2,
+         "count": 952,
+         "min": -333.0533447265625,
+         "max": 342.75677490234375,
+         "mean": 29.88511987509472,
+         "var": 10163.698073525775
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "group_blosc_lz4": {
+   "path": "group_blosc_lz4",
+   "exercises": "A continuous group of 5 channels at 1000 Hz in the time layout with chunks of 2 channels, so the last chunk of a row holds one channel and one column of padding. Every array uses blosc with cname lz4.",
+   "version": "1.0",
+   "recording_json": null,
+   "reader_must_reject": false,
+   "findings": [],
+   "channel_count": 5,
+   "channels": [
+    {
+     "index": 0,
+     "group": 0,
+     "column": 0,
+     "kind": "continuous",
+     "name": "group_blosc_lz4-0",
+     "id": "group_blosc_lz4-0",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 1500,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 21.28716278076172
+      },
+      {
+       "index": 1,
+       "value": 57.83552932739258
+      },
+      {
+       "index": 750,
+       "value": 22.71756935119629
+      },
+      {
+       "index": 1499,
+       "value": 20.708486557006836
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 375,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -1.059587836265564,
+         "max": 57.83552932739258,
+         "mean": 33.37784519791603
+        },
+        {
+         "index": 187,
+         "count": 4,
+         "min": -131.83978271484375,
+         "max": 59.199134826660156,
+         "mean": -5.263844013214111
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": -137.9761505126953,
+         "max": 110.61734771728516,
+         "mean": 20.427525997161865
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 94,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -92.6471939086914,
+         "max": 148.46475219726562,
+         "mean": 32.53536994382739
+        },
+        {
+         "index": 47,
+         "count": 16,
+         "min": -191.60552978515625,
+         "max": 137.6046142578125,
+         "mean": -11.268946632742882
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": -150.5458221435547,
+         "max": 136.2432403564453,
+         "mean": 4.294547239939372
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 24,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -203.06500244140625,
+         "max": 274.5555114746094,
+         "mean": 14.657701887190342
+        },
+        {
+         "index": 12,
+         "count": 64,
+         "min": -201.44863891601562,
+         "max": 194.36050415039062,
+         "mean": 5.463472380302846
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": -213.64956665039062,
+         "max": 191.1654052734375,
+         "mean": -6.30781044278826
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 6,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -293.1501770019531,
+         "max": 286.35980224609375,
+         "mean": 7.686811598017812
+        },
+        {
+         "index": 3,
+         "count": 256,
+         "min": -213.41346740722656,
+         "max": 313.7910461425781,
+         "mean": -0.4296541370495106
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": -213.64956665039062,
+         "max": 326.7726135253906,
+         "mean": 8.420785586400466
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 2,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -296.2601318359375,
+         "max": 313.7910461425781,
+         "mean": 0.011478795715447632
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": -288.9573974609375,
+         "max": 326.7726135253906,
+         "mean": 4.934380721019096
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 1,
+     "group": 0,
+     "column": 1,
+     "kind": "continuous",
+     "name": "group_blosc_lz4-1",
+     "id": "group_blosc_lz4-1",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 1500,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": -101.39447021484375
+      },
+      {
+       "index": 1,
+       "value": 69.80493927001953
+      },
+      {
+       "index": 750,
+       "value": 73.7337646484375
+      },
+      {
+       "index": 1499,
+       "value": 38.996421813964844
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 375,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -101.39447021484375,
+         "max": 69.80493927001953,
+         "mean": 12.250608444213867
+        },
+        {
+         "index": 187,
+         "count": 4,
+         "min": -207.16342163085938,
+         "max": 146.896728515625,
+         "mean": -36.28480911254883
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": -27.202844619750977,
+         "max": 38.996421813964844,
+         "mean": 7.108938694000244
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 94,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -124.13700103759766,
+         "max": 169.2038116455078,
+         "mean": 7.581229269504547
+        },
+        {
+         "index": 47,
+         "count": 16,
+         "min": -141.24887084960938,
+         "max": 149.71005249023438,
+         "mean": 8.346454491838813
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": -174.35205078125,
+         "max": 163.0837860107422,
+         "mean": -2.815196692943573
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 24,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -171.41641235351562,
+         "max": 285.0726623535156,
+         "mean": 10.1526635363698
+        },
+        {
+         "index": 12,
+         "count": 64,
+         "min": -177.80874633789062,
+         "max": 281.3042297363281,
+         "mean": 23.370288467034698
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": -174.35205078125,
+         "max": 163.0837860107422,
+         "mean": -24.606651893683843
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 6,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -221.10975646972656,
+         "max": 285.0726623535156,
+         "mean": 11.03184344433248
+        },
+        {
+         "index": 3,
+         "count": 256,
+         "min": -300.6808166503906,
+         "max": 281.3042297363281,
+         "mean": 12.818430496845394
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": -328.31341552734375,
+         "max": 264.1709289550781,
+         "mean": 14.064217872782187
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 2,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -310.3900146484375,
+         "max": 325.8797302246094,
+         "mean": 8.615209067967953
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": -328.31341552734375,
+         "max": 272.23382568359375,
+         "mean": 9.756309230099706
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 2,
+     "group": 0,
+     "column": 2,
+     "kind": "continuous",
+     "name": "group_blosc_lz4-2",
+     "id": "group_blosc_lz4-2",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 1500,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": -35.085514068603516
+      },
+      {
+       "index": 1,
+       "value": 135.32623291015625
+      },
+      {
+       "index": 750,
+       "value": 161.2471160888672
+      },
+      {
+       "index": 1499,
+       "value": -52.097076416015625
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 375,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -163.2645263671875,
+         "max": 135.32623291015625,
+         "mean": 11.998332023620605
+        },
+        {
+         "index": 187,
+         "count": 4,
+         "min": -133.6593017578125,
+         "max": 161.2471160888672,
+         "mean": 36.645355463027954
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": -69.88855743408203,
+         "max": 14.658815383911133,
+         "mean": -35.81991147994995
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 94,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -163.2645263671875,
+         "max": 228.8580780029297,
+         "mean": 58.458183228969574
+        },
+        {
+         "index": 47,
+         "count": 16,
+         "min": -214.29103088378906,
+         "max": 188.72154235839844,
+         "mean": 50.16787642240524
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": -142.2069091796875,
+         "max": 140.36114501953125,
+         "mean": 1.3524565696716309
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 24,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -163.2645263671875,
+         "max": 281.547607421875,
+         "mean": 44.274517714977264
+        },
+        {
+         "index": 12,
+         "count": 64,
+         "min": -233.27159118652344,
+         "max": 260.8632507324219,
+         "mean": 20.425964161753654
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": -142.2069091796875,
+         "max": 287.5956726074219,
+         "mean": 23.376095601490565
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 6,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -271.93902587890625,
+         "max": 281.547607421875,
+         "mean": 15.830823705124203
+        },
+        {
+         "index": 3,
+         "count": 256,
+         "min": -233.27159118652344,
+         "max": 300.6788635253906,
+         "mean": 18.97321472130716
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": -267.7851257324219,
+         "max": 387.3115234375,
+         "mean": 31.56903249079531
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 2,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -281.31719970703125,
+         "max": 300.6788635253906,
+         "mean": 16.681525504842284
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": -267.7851257324219,
+         "max": 387.3115234375,
+         "mean": 18.873499736628112
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 3,
+     "group": 0,
+     "column": 3,
+     "kind": "continuous",
+     "name": "group_blosc_lz4-3",
+     "id": "group_blosc_lz4-3",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 1500,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": 105.13108825683594
+      },
+      {
+       "index": 1,
+       "value": -17.51218032836914
+      },
+      {
+       "index": 750,
+       "value": 44.04774475097656
+      },
+      {
+       "index": 1499,
+       "value": 68.76513671875
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 375,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -17.51218032836914,
+         "max": 136.51023864746094,
+         "mean": 75.34672451019287
+        },
+        {
+         "index": 187,
+         "count": 4,
+         "min": -120.05528259277344,
+         "max": 57.159629821777344,
+         "mean": -3.049200654029846
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": 11.242996215820312,
+         "max": 159.06149291992188,
+         "mean": 83.99589538574219
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 94,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -279.4035339355469,
+         "max": 217.22686767578125,
+         "mean": 17.592397570610046
+        },
+        {
+         "index": 47,
+         "count": 16,
+         "min": -139.2279510498047,
+         "max": 195.53770446777344,
+         "mean": 10.956980645656586
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": -79.43565368652344,
+         "max": 204.3667449951172,
+         "mean": 65.2725289662679
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 24,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -279.4035339355469,
+         "max": 217.22686767578125,
+         "mean": 14.363524988177232
+        },
+        {
+         "index": 12,
+         "count": 64,
+         "min": -203.03811645507812,
+         "max": 371.66644287109375,
+         "mean": 22.25399810820818
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": -134.2995147705078,
+         "max": 204.3667449951172,
+         "mean": 37.627053005354746
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 6,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -291.98748779296875,
+         "max": 321.9558410644531,
+         "mean": 24.91046498870128
+        },
+        {
+         "index": 3,
+         "count": 256,
+         "min": -256.6611022949219,
+         "max": 371.66644287109375,
+         "mean": 26.96557620773092
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": -175.3323516845703,
+         "max": 311.4835510253906,
+         "mean": 29.28703236471523
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 2,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -312.1396789550781,
+         "max": 383.72320556640625,
+         "mean": 26.553689405751356
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": -336.07611083984375,
+         "max": 373.5462646484375,
+         "mean": 32.486694604001876
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "index": 4,
+     "group": 0,
+     "column": 4,
+     "kind": "continuous",
+     "name": "group_blosc_lz4-4",
+     "id": "group_blosc_lz4-4",
+     "unit": "uV",
+     "rate_hz": 1000.0,
+     "offset_us": 0,
+     "num_samples": 1500,
+     "runs": null,
+     "samples": [
+      {
+       "index": 0,
+       "value": -27.300844192504883
+      },
+      {
+       "index": 1,
+       "value": 17.697908401489258
+      },
+      {
+       "index": 750,
+       "value": 78.45486450195312
+      },
+      {
+       "index": 1499,
+       "value": 129.96908569335938
+      }
+     ],
+     "levels": [
+      {
+       "level": 1,
+       "samples_per_bin": 4,
+       "period_us": 4000.0,
+       "bins": 375,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 4,
+         "min": -63.752620697021484,
+         "max": 26.53231430053711,
+         "mean": -11.705810546875
+        },
+        {
+         "index": 187,
+         "count": 4,
+         "min": 6.6545023918151855,
+         "max": 114.18217468261719,
+         "mean": 59.80387198925018
+        },
+        {
+         "index": 374,
+         "count": 4,
+         "min": -59.137577056884766,
+         "max": 192.9286346435547,
+         "mean": 89.48994159698486
+        }
+       ]
+      },
+      {
+       "level": 2,
+       "samples_per_bin": 16,
+       "period_us": 16000.0,
+       "bins": 94,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 16,
+         "min": -63.752620697021484,
+         "max": 248.54490661621094,
+         "mean": 68.80418860912323
+        },
+        {
+         "index": 47,
+         "count": 16,
+         "min": -145.7135772705078,
+         "max": 215.45382690429688,
+         "mean": 41.629828095436096
+        },
+        {
+         "index": 93,
+         "count": 12,
+         "min": -172.40554809570312,
+         "max": 192.9286346435547,
+         "mean": 27.425206422805786
+        }
+       ]
+      },
+      {
+       "level": 3,
+       "samples_per_bin": 64,
+       "period_us": 64000.0,
+       "bins": 24,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 64,
+         "min": -318.22625732421875,
+         "max": 265.8794250488281,
+         "mean": 37.86295368894935
+        },
+        {
+         "index": 12,
+         "count": 64,
+         "min": -184.3979034423828,
+         "max": 313.6697998046875,
+         "mean": 20.230647234711796
+        },
+        {
+         "index": 23,
+         "count": 28,
+         "min": -172.40554809570312,
+         "max": 311.8850402832031,
+         "mean": 39.06060515982764
+        }
+       ]
+      },
+      {
+       "level": 4,
+       "samples_per_bin": 256,
+       "period_us": 256000.0,
+       "bins": 6,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 256,
+         "min": -318.22625732421875,
+         "max": 351.5755310058594,
+         "mean": 38.857653925195336
+        },
+        {
+         "index": 3,
+         "count": 256,
+         "min": -197.08358764648438,
+         "max": 324.4804992675781,
+         "mean": 45.861938773072325
+        },
+        {
+         "index": 5,
+         "count": 220,
+         "min": -184.20590209960938,
+         "max": 320.4352111816406,
+         "mean": 53.968178273331034
+        }
+       ]
+      },
+      {
+       "level": 5,
+       "samples_per_bin": 1024,
+       "period_us": 1024000.0,
+       "bins": 2,
+       "members": [
+        "minmax",
+        "mean",
+        "count"
+       ],
+       "bin_values": [
+        {
+         "index": 0,
+         "count": 1024,
+         "min": -318.22625732421875,
+         "max": 434.2114562988281,
+         "mean": 42.8649634928006
+        },
+        {
+         "index": 1,
+         "count": 476,
+         "min": -308.99822998046875,
+         "max": 320.4352111816406,
+         "mean": 45.81776059763271
+        }
+       ]
+      }
+     ]
     }
    ]
   },
@@ -1715,6 +8558,8 @@
    "channels": [
     {
      "index": 0,
+     "group": 0,
+     "column": 0,
      "kind": "continuous",
      "name": "raw-0",
      "id": "raw-0",
@@ -1745,6 +8590,8 @@
     },
     {
      "index": 1,
+     "group": 1,
+     "column": 0,
      "kind": "continuous",
      "name": "raw-1",
      "id": "raw-1",
@@ -1775,6 +8622,8 @@
     },
     {
      "index": 2,
+     "group": 2,
+     "column": 0,
      "kind": "continuous",
      "name": "raw-2",
      "id": "raw-2",
@@ -1805,6 +8654,8 @@
     },
     {
      "index": 3,
+     "group": 3,
+     "column": 0,
      "kind": "continuous",
      "name": "raw-3",
      "id": "raw-3",
@@ -1835,6 +8686,8 @@
     },
     {
      "index": 4,
+     "group": 4,
+     "column": 0,
      "kind": "continuous",
      "name": "raw-4",
      "id": "raw-4",
@@ -1865,6 +8718,8 @@
     },
     {
      "index": 5,
+     "group": 5,
+     "column": 0,
      "kind": "continuous",
      "name": "raw-5",
      "id": "raw-5",
@@ -1895,6 +8750,8 @@
     },
     {
      "index": 6,
+     "group": 6,
+     "column": 0,
      "kind": "continuous",
      "name": "raw-6",
      "id": "raw-6",
@@ -1925,6 +8782,8 @@
     },
     {
      "index": 7,
+     "group": 7,
+     "column": 0,
      "kind": "continuous",
      "name": "raw-7",
      "id": "raw-7",
@@ -1955,6 +8814,8 @@
     },
     {
      "index": 8,
+     "group": 8,
+     "column": 0,
      "kind": "continuous",
      "name": "raw-8",
      "id": "raw-8",
@@ -2751,6 +9612,8 @@
    "channels": [
     {
      "index": 0,
+     "group": 0,
+     "column": 0,
      "kind": "continuous",
      "name": "wide",
      "id": "wide",

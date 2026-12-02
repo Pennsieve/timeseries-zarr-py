@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from timeseries_zarr import open_bundle, validate_bundle
+from timeseries_zarr import open_bundle, validate_bundle, zarr_io
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "build_fixtures.py"
@@ -19,6 +19,13 @@ CONFORMING = [name for name, entry in FIXTURES.items() if not entry["findings"]]
 NONCONFORMING = [name for name, entry in FIXTURES.items() if entry["findings"]]
 VALUED = [name for name, entry in FIXTURES.items() if "channels" in entry]
 MEAN_TOLERANCE = 2**-20
+GROUP_LAYOUTS = {
+    "group_channel_layout": (1, 1, "blosc", "zstd"),
+    "group_time_layout_runs": (8, 16, "blosc", "zstd"),
+    "groups_two_rates_events": (3, 3, "blosc", "zstd"),
+    "group_zstd": (4, 4, "zstd", None),
+    "group_blosc_lz4": (2, 6, "blosc", "lz4"),
+}
 
 
 def _build(directory):
@@ -160,6 +167,56 @@ def test_the_manifest_recording_matches_the_file_and_the_reader(name, built):
         assert bundle.recording.reference_time == reference
 
 
+def _continuous_entries():
+    return [
+        (name, entry)
+        for name in VALUED
+        for entry in FIXTURES[name]["channels"]
+        if entry["kind"] == "continuous"
+    ]
+
+
+@pytest.mark.parametrize(("name", "entry"), _continuous_entries())
+def test_a_channel_index_is_its_group_plus_its_column(name, entry):
+    assert entry["index"] == entry["group"] + entry["column"]
+
+
+@pytest.mark.parametrize("name", VALUED)
+def test_a_group_holds_consecutive_columns_from_zero(name):
+    columns = {}
+    for entry in FIXTURES[name]["channels"]:
+        if entry["kind"] == "continuous":
+            columns.setdefault(entry["group"], []).append(entry["column"])
+    for group, found in columns.items():
+        assert found == list(range(len(found))), (name, group)
+
+
+def test_the_group_fixtures_cover_both_layouts_and_every_codec(built):
+    shapes = {}
+    for name, layout in GROUP_LAYOUTS.items():
+        with open_bundle(built / name) as bundle:
+            raw = bundle.continuous[0].raw.array
+            chain = zarr_io.read_layout(raw).codec
+            shapes[name] = (
+                raw.chunks[1],
+                raw.shards[1],
+                chain.name,
+                chain.cname,
+            )
+    assert shapes == GROUP_LAYOUTS
+
+
+def test_the_two_rate_fixture_names_a_group_after_the_one_before():
+    channels = FIXTURES["groups_two_rates_events"]["channels"]
+    groups = {
+        entry["group"] for entry in channels if entry["kind"] == "continuous"
+    }
+    assert groups == {0, 3}
+    events = [entry for entry in channels if entry["kind"] == "event"]
+    assert [entry["index"] for entry in events] == [5]
+    assert events[0]["channel_bytes"] == 1
+
+
 def test_the_ladder_fixture_changes_the_ratio_between_levels():
     channel = FIXTURES["continuous_ladder"]["channels"][0]
     widths = [level["samples_per_bin"] for level in channel["levels"]]
@@ -173,15 +230,25 @@ def test_the_ladder_fixture_changes_the_ratio_between_levels():
 
 
 def _check_continuous(channel, expected):
-    for key in ("name", "id", "unit", "rate_hz", "offset_us"):
+    for key in (
+        "name",
+        "id",
+        "unit",
+        "rate_hz",
+        "offset_us",
+        "group",
+        "column",
+    ):
         assert getattr(channel, key) == expected[key], key
     assert channel.num_samples == expected["num_samples"]
     if expected["runs"] is None:
         assert channel.runs is None
     else:
         assert channel.runs.tolist() == expected["runs"]
+    values = channel.read().values
+    assert values.shape == (expected["num_samples"],)
     for sample in expected["samples"]:
-        actual = float(channel.raw[sample["index"]])
+        actual = float(values[sample["index"]])
         assert _same(actual, sample["value"]), sample
     assert list(channel.levels) == [
         level["level"] for level in expected["levels"]
