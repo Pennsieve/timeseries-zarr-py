@@ -3,17 +3,23 @@ import pytest
 from timeseries_zarr.constants import (
     ENVELOPE_PAIR_SIZE,
     FLOAT32_BYTES,
+    INDEX_TARGET_BYTES,
     INNER_CHUNK_SAMPLES,
+    SHARD_INDEX_ENTRY_BYTES,
+    TARGET_SHARD_BYTES,
 )
 from timeseries_zarr.sizing import (
     channel_sizing,
     channel_writer_bytes,
+    channels_per_chunk_for,
     chunk_and_shard,
+    chunk_rows_for,
     chunk_shape_for_level,
     level_sizing,
     member_sizing,
     raw_sizing,
     shard_shape_for_level,
+    time_sizing,
 )
 from timeseries_zarr.types import ChunkShard, WriteOpts
 
@@ -340,3 +346,107 @@ def test_channel_writer_bytes_does_not_depend_on_write_var_or_workers():
     base = channel_writer_bytes(WriteOpts())
     assert channel_writer_bytes(WriteOpts(write_var=True)) == base
     assert channel_writer_bytes(WriteOpts(max_workers=3)) == base
+
+
+def _index_bytes_of(sizing: ChunkShard) -> int:
+    chunks = 1
+    for chunk, shard in zip(sizing.chunk_shape, sizing.shard_shape):
+        chunks *= shard // chunk
+    return chunks * SHARD_INDEX_ENTRY_BYTES + 4
+
+
+@pytest.mark.parametrize(
+    ("rate_hz", "rows"),
+    [(2000.0, 4000), (512.0, 1024), (30000.0, 60000), (0.1, 1), (0.25, 1)],
+)
+def test_chunk_rows_for_holds_two_seconds_with_a_floor_of_one(rate_hz, rows):
+    assert chunk_rows_for(rate_hz) == rows
+
+
+@pytest.mark.parametrize(
+    ("channels", "requested", "expected"),
+    [(200, None, 8), (3, None, 3), (32, 4, 4), (1, None, 1), (3, 8, 8)],
+)
+def test_channels_per_chunk_for(channels, requested, expected):
+    assert channels_per_chunk_for(channels, requested) == expected
+
+
+@pytest.mark.parametrize(("channels", "requested"), [(0, None), (4, 0)])
+def test_channels_per_chunk_for_rejects_a_count_below_one(channels, requested):
+    with pytest.raises(ValueError, match="1 or more"):
+        channels_per_chunk_for(channels, requested)
+
+
+@pytest.mark.parametrize(
+    ("channels", "rate_hz", "shard", "index_bytes"),
+    [
+        (200, 2000.0, (20000, 200), 2004),
+        (32, 512.0, (131072, 32), 8196),
+        (384, 30000.0, (60000, 384), 772),
+    ],
+)
+def test_time_sizing_of_the_reference_recordings(
+    channels, rate_hz, shard, index_bytes
+):
+    sizing = time_sizing(
+        10**9,
+        channels,
+        FLOAT32_BYTES,
+        chunk_rows_for(rate_hz),
+        channels_per_chunk_for(channels),
+    )
+    assert sizing.chunk_shape == (chunk_rows_for(rate_hz), 8)
+    assert sizing.shard_shape == shard
+    assert _index_bytes_of(sizing) == index_bytes
+
+
+def test_time_sizing_pads_the_shard_to_a_whole_number_of_chunks():
+    sizing = time_sizing(10**9, 10, FLOAT32_BYTES, 1000, 8)
+    assert sizing.chunk_shape == (1000, 8)
+    assert sizing.shard_shape[1] == 16
+    assert sizing.shard_shape[0] % 1000 == 0
+
+
+def test_time_sizing_of_one_channel_has_one_column():
+    sizing = time_sizing(10**9, 1, FLOAT32_BYTES, 4096, 1)
+    assert sizing.chunk_shape == (4096, 1)
+    assert sizing.shard_shape[1] == 1
+
+
+def test_time_sizing_keeps_the_trailing_axis_whole():
+    sizing = time_sizing(10**9, 10, FLOAT32_BYTES, 8192, 8, (2,))
+    assert sizing.chunk_shape == (8192, 8, 2)
+    assert sizing.shard_shape[1:] == (16, 2)
+    data = sizing.shard_shape[0] * 16 * 2 * FLOAT32_BYTES
+    assert data <= TARGET_SHARD_BYTES
+
+
+def test_time_sizing_data_bytes_stay_within_the_target():
+    sizing = time_sizing(10**9, 200, FLOAT32_BYTES, 4000, 8)
+    data = sizing.shard_shape[0] * sizing.shard_shape[1] * FLOAT32_BYTES
+    assert data <= TARGET_SHARD_BYTES
+
+
+def test_time_sizing_index_stays_within_the_target_for_a_small_item():
+    sizing = time_sizing(10**12, 8, 1, 100, 8)
+    assert _index_bytes_of(sizing) <= INDEX_TARGET_BYTES
+
+
+def test_time_sizing_takes_one_slot_when_a_slot_exceeds_the_target():
+    sizing = time_sizing(10**9, 384, FLOAT32_BYTES, 60000, 8)
+    assert sizing.shard_shape == (60000, 384)
+
+
+def test_time_sizing_takes_no_more_slots_than_the_array_holds():
+    sizing = time_sizing(2500, 32, FLOAT32_BYTES, 1000, 8)
+    assert sizing.shard_shape == (3000, 32)
+
+
+def test_time_sizing_of_an_empty_array_takes_one_slot():
+    sizing = time_sizing(0, 4, FLOAT32_BYTES, 1000, 4)
+    assert sizing.shard_shape == (1000, 4)
+
+
+def test_time_sizing_rejects_a_chunk_without_rows():
+    with pytest.raises(ValueError, match="chunk_rows"):
+        time_sizing(10, 4, FLOAT32_BYTES, 0, 4)

@@ -4,15 +4,21 @@ from math import ceil, prod
 
 from timeseries_zarr.constants import (
     CHANNEL_APPEND_BYTES,
+    CHANNELS_PER_CHUNK,
     ENVELOPE_PAIR_SIZE,
     FLOAT32_BYTES,
+    INDEX_TARGET_BYTES,
     INNER_CHUNK_SAMPLES,
     SHARD_INDEX_ENTRY_BYTES,
     STATISTIC_ROW_BYTES,
     TARGET_SHARD_BYTES,
+    TIME_CHUNK_SECONDS,
 )
 from timeseries_zarr.planning import raw_shape
 from timeseries_zarr.types import ChunkShard, WriteOpts
+
+_CHECKSUM_BYTES = 4
+"""Bytes of the checksum that ends a shard index."""
 
 _LONG_ARRAY_ROWS = 2**62
 """A length that fills every shard, so a sizing has its full shard width."""
@@ -139,6 +145,85 @@ def channel_sizing(sizing: ChunkShard) -> ChunkShard:
     return ChunkShard(
         chunk_shape=(chunk[0], 1, *chunk[1:]),
         shard_shape=(shard[0], 1, *shard[1:]),
+    )
+
+
+def chunk_rows_for(rate_hz: float) -> int:
+    """Return the rows of a raw chunk in the time layout.
+
+    The chunk holds TIME_CHUNK_SECONDS of samples at rate_hz, at least one row.
+    """
+    return max(1, round(TIME_CHUNK_SECONDS * rate_hz))
+
+
+def channels_per_chunk_for(channels: int, requested: int | None = None) -> int:
+    """Return the channels of one chunk in the time layout.
+
+    Args:
+        channels: The channels of the group.
+        requested: The channels per chunk that the caller asks for. None gives
+            the smaller of CHANNELS_PER_CHUNK and channels.
+
+    Raises:
+        ValueError: If channels or requested is below 1.
+    """
+    if channels < 1:
+        raise ValueError(f"channels must be 1 or more, got {channels}")
+    if requested is None:
+        return min(CHANNELS_PER_CHUNK, channels)
+    if requested < 1:
+        raise ValueError(
+            f"channels per chunk must be 1 or more, got {requested}"
+        )
+    return requested
+
+
+def time_sizing(
+    length: int,
+    channels: int,
+    itemsize: int,
+    chunk_rows: int,
+    channels_per_chunk: int,
+    trailing_shape: tuple[int, ...] = (),
+    target_shard_bytes: int = TARGET_SHARD_BYTES,
+) -> ChunkShard:
+    """Return the chunk and shard shapes of an array in the time layout.
+
+    The array has shape (length, channels, *trailing_shape). A chunk holds
+    chunk_rows rows and channels_per_chunk channels. A shard holds every
+    channel, padded up to a whole number of chunks, and several time slots.
+    A slot is one row of chunks across the channels. The slot count keeps the
+    shard index within INDEX_TARGET_BYTES and the shard data within
+    target_shard_bytes. A shard takes at least one slot and no more slots
+    than the array holds.
+
+    Args:
+        length: The rows of the array.
+        channels: The channels of the array.
+        itemsize: Bytes per element.
+        chunk_rows: The rows of one chunk.
+        channels_per_chunk: The channels of one chunk.
+        trailing_shape: The axes after the channel axis, never chunked.
+        target_shard_bytes: Target shard data size in bytes.
+
+    Raises:
+        ValueError: If chunk_rows, channels or channels_per_chunk is below 1.
+    """
+    if chunk_rows < 1:
+        raise ValueError(f"chunk_rows must be 1 or more, got {chunk_rows}")
+    group = channels_per_chunk_for(channels, channels_per_chunk)
+    chunks_per_slot = ceil(channels / group)
+    width = chunks_per_slot * group
+    slot_bytes = chunk_rows * width * itemsize * prod(trailing_shape)
+    by_index = (INDEX_TARGET_BYTES - _CHECKSUM_BYTES) // (
+        SHARD_INDEX_ENTRY_BYTES * chunks_per_slot
+    )
+    by_data = target_shard_bytes // slot_bytes
+    held = max(1, ceil(length / chunk_rows))
+    slots = max(1, min(by_index, by_data, held))
+    return ChunkShard(
+        chunk_shape=(chunk_rows, group, *trailing_shape),
+        shard_shape=(slots * chunk_rows, width, *trailing_shape),
     )
 
 

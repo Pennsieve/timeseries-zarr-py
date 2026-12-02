@@ -186,6 +186,15 @@ INNER_CHUNK_SAMPLES: Final = 2**13
 TARGET_SHARD_BYTES: Final = 16 * 2**20
 """Target outer shard size in bytes (~16 MiB) for sharded pyramid arrays."""
 
+TIME_CHUNK_SECONDS: Final = 2.0
+"""Seconds of raw samples in one inner chunk of the time layout."""
+
+CHANNELS_PER_CHUNK: Final = 8
+"""Most channels in one inner chunk of the time layout."""
+
+INDEX_TARGET_BYTES: Final = 32 * 2**10
+"""Most bytes (32 KiB) of shard index that a time layout shard declares."""
+
 DEFAULT_BLOSC_LEVEL: Final = 3
 """Blosc compression level of a bundle written with default options."""
 
