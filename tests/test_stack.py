@@ -697,45 +697,48 @@ def test_stack_matches_the_zarr_path(
     _assert_same_stack(batched, expected)
 
 
+def _count_store_rounds(monkeypatch):
+    rounds = []
+    real = zarr_io.get_objects
+
+    def counting(requests):
+        rounds.append(len(requests))
+        return real(requests)
+
+    monkeypatch.setattr(zarr_io, "get_objects", counting)
+    return rounds
+
+
 @pytest.mark.parametrize("max_workers", [1, 4])
-def test_stack_waits_for_the_store_once(odd, monkeypatch, max_workers):
-    calls = []
-    real = zarr_io.sync
-
-    def counting(coroutine):
-        calls.append(coroutine)
-        return real(coroutine)
-
-    monkeypatch.setattr(zarr_io, "sync", counting)
+def test_stack_reads_the_store_in_at_most_two_rounds(
+    odd, monkeypatch, max_workers
+):
+    rounds = _count_store_rounds(monkeypatch)
     odd.stack([0, 2], max_workers=max_workers)
-    assert len(calls) == 1
+    assert 1 <= len(rounds) <= 2
 
 
-def test_stack_of_one_channel_waits_for_the_store_once(odd, monkeypatch):
-    calls = []
-    real = zarr_io.sync
-
-    def counting(coroutine):
-        calls.append(coroutine)
-        return real(coroutine)
-
-    monkeypatch.setattr(zarr_io, "sync", counting)
+def test_stack_of_one_channel_reads_the_store_in_at_most_two_rounds(
+    odd, monkeypatch
+):
+    rounds = _count_store_rounds(monkeypatch)
     odd.stack([2], level=1, member="max")
-    assert len(calls) == 1
+    assert 1 <= len(rounds) <= 2
 
 
 def test_stack_fetches_before_it_decodes(odd, monkeypatch):
     events = []
-    real = zarr_io.sync
+    real = zarr_io.get_objects
 
-    def recording(coroutine):
+    def recording(requests):
         events.append("fetch")
-        return real(coroutine)
+        return real(requests)
 
-    monkeypatch.setattr(zarr_io, "sync", recording)
+    monkeypatch.setattr(zarr_io, "get_objects", recording)
     _wrap_reads(monkeypatch, lambda array: events.append("decode"))
     odd.stack([0, 2], max_workers=1)
-    assert events == ["fetch", "decode", "decode"]
+    assert events[-2:] == ["decode", "decode"]
+    assert set(events[:-2]) == {"fetch"}
 
 
 # Continuous groups

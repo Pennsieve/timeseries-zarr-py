@@ -1,3 +1,4 @@
+import shutil
 import threading
 import zipfile
 from contextlib import contextmanager
@@ -12,11 +13,18 @@ import pytest
 from zarr.storage import FsspecStore
 
 from tests.conftest import write_pair_bundle
+from timeseries_zarr import zarr_io
 from timeseries_zarr.read_bundle import open_bundle
 from timeseries_zarr.recording import RECORDING_FILE
-from timeseries_zarr.zarr_io import read_store_text
+from timeseries_zarr.zarr_io import read_rows, read_store_text
 
 fsspec = pytest.importorskip("fsspec")
+
+from fsspec.implementations.asyn_wrapper import (  # noqa: E402
+    AsyncFileSystemWrapper,
+)
+from fsspec.implementations.http import HTTPFileSystem  # noqa: E402
+from fsspec.implementations.local import LocalFileSystem  # noqa: E402
 
 _MEMORY_DIRECTORY = "test-remote"
 _MEMORY_URL = f"memory://{_MEMORY_DIRECTORY}/bundle"
@@ -364,3 +372,98 @@ def test_a_read_of_every_inner_chunk_of_a_shard_succeeds_without_range(
     np.testing.assert_array_equal(
         result.values, mixed.continuous[0].read(0, 3_906_000).values
     )
+
+
+class _CountingFileSystem(LocalFileSystem):
+    """Record the top-level calls that read bytes."""
+
+    cachable = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.calls = []
+        self._inside = False
+
+    def cat_file(self, path, start=None, end=None, **kwargs):
+        if not self._inside:
+            self.calls.append("cat_file")
+        return super().cat_file(path, start, end, **kwargs)
+
+    def cat_ranges(self, paths, starts, ends, *args, **kwargs):
+        self.calls.append("cat_ranges")
+        self._inside = True
+        try:
+            return super().cat_ranges(paths, starts, ends, *args, **kwargs)
+        finally:
+            self._inside = False
+
+
+def _counting_bundle(path):
+    """Open the bundle at path through a synchronous counting filesystem."""
+    filesystem = _CountingFileSystem()
+    wrapper = AsyncFileSystemWrapper(filesystem, asynchronous=True)
+    store = FsspecStore(wrapper, path=str(path), read_only=True)
+    bundle = open_bundle(store)
+    filesystem.calls.clear()
+    return bundle, filesystem
+
+
+def test_a_synchronous_filesystem_reads_the_same_values_as_the_disk(
+    mixed, mixed_bundle
+):
+    bundle, _ = _counting_bundle(mixed_bundle)
+    _assert_same_reads(bundle, mixed)
+
+
+def test_a_cold_stack_makes_one_filesystem_call_for_each_round(pair_bundle):
+    bundle, filesystem = _counting_bundle(pair_bundle)
+    bundle.stack([0, 1], 0, 1_000_000)
+    assert filesystem.calls == ["cat_ranges", "cat_ranges"]
+    filesystem.calls.clear()
+    bundle.stack([0, 1], 0, 1_000_000)
+    assert filesystem.calls == ["cat_ranges"]
+
+
+def test_a_read_of_one_range_calls_cat_file(mixed_bundle, monkeypatch):
+    monkeypatch.setattr(zarr_io, "SHARD_INDEX_PREFETCH_BYTES", 0)
+    bundle, filesystem = _counting_bundle(mixed_bundle)
+    bundle.continuous[0].read(0, 1_000_000)
+    assert filesystem.calls == ["cat_file", "cat_file"]
+
+
+def test_the_index_of_a_cold_read_takes_the_neighbor_indexes_in_one_call(
+    mixed_bundle,
+):
+    bundle, filesystem = _counting_bundle(mixed_bundle)
+    bundle.continuous[0].read(0, 1_000_000)
+    assert filesystem.calls == ["cat_ranges", "cat_file"]
+
+
+def test_a_missing_shard_reads_as_the_fill_value(pair_bundle, tmp_path):
+    copy = tmp_path / "copy"
+    shutil.copytree(pair_bundle, copy)
+    bundle, filesystem = _counting_bundle(copy)
+    shards = sorted((copy / "0" / "raw" / "c").rglob("*"))
+    shard = next(item for item in shards if item.is_file())
+    shard.unlink()
+    rows = read_rows(bundle.continuous[0].raw, 0, 10)
+    assert np.isnan(rows).all()
+    assert filesystem.calls
+
+
+def test_an_asynchronous_filesystem_makes_one_call_for_each_round(
+    http_server, pair_bundle, monkeypatch
+):
+    calls = []
+    real = HTTPFileSystem._cat_ranges
+
+    async def counting(self, paths, *args, **kwargs):
+        calls.append(len(paths))
+        return await real(self, paths, *args, **kwargs)
+
+    monkeypatch.setattr(HTTPFileSystem, "_cat_ranges", counting)
+    bundle = open_bundle(_server_url(http_server, pair_bundle.name))
+    values = bundle.stack([0, 1], 0, 1_000_000)
+    assert len(calls) == 2
+    on_disk = open_bundle(pair_bundle).stack([0, 1], 0, 1_000_000)
+    np.testing.assert_array_equal(values.values, on_disk.values)

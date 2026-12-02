@@ -2796,22 +2796,28 @@ def test_fetch_rows_sends_no_request_for_an_empty_window(tmp_path):
     assert store.reads == []
 
 
-def test_fetch_rows_waits_for_the_store_once(tmp_path, monkeypatch):
+def count_store_rounds(monkeypatch):
+    """Return a list that gets one entry for each round of store reads."""
+    rounds = []
+    real = zarr_io.get_objects
+
+    def counting(requests):
+        rounds.append(len(requests))
+        return real(requests)
+
+    monkeypatch.setattr(zarr_io, "get_objects", counting)
+    return rounds
+
+
+def test_fetch_rows_reads_the_store_in_two_rounds(tmp_path, monkeypatch):
     arrays = batch_arrays(tmp_path)
-    calls = []
-    real = zarr_io.sync
-
-    def counting(coroutine):
-        calls.append(coroutine)
-        return real(coroutine)
-
-    monkeypatch.setattr(zarr_io, "sync", counting)
+    rounds = count_store_rounds(monkeypatch)
     requests = [(array, 10, array.shape[0]) for array in arrays]
     fetches = fetch_rows(requests)
-    assert len(calls) == 1
+    assert len(rounds) == 2
     for (array, start, stop), fetch in zip(requests, fetches, strict=True):
         read_rows(array, start, stop, fetch)
-    assert len(calls) == 1
+    assert len(rounds) == 2
 
 
 def test_read_rows_with_a_fetch_sends_no_request(tmp_path):
@@ -3460,23 +3466,16 @@ def test_fetch_rows_takes_a_channel_range_with_five_items(group_store):
         assert_same(block, zarr_block(array, start, stop, first, last))
 
 
-def test_fetch_rows_mixes_every_kind_of_request_in_one_call(
+def test_fetch_rows_mixes_every_kind_of_request_in_two_rounds(
     group_store, tmp_path, monkeypatch
 ):
     _, array = group_store
     other = filled_array(tmp_path / "other", 500)
-    calls = []
-    real = zarr_io.sync
-
-    def counting(coroutine):
-        calls.append(coroutine)
-        return real(coroutine)
-
-    monkeypatch.setattr(zarr_io, "sync", counting)
+    rounds = count_store_rounds(monkeypatch)
     channel = ChannelArray(array, 1)
     requests = [(channel, 3, 90), (array, 0, 200, 2, 4), (other, 10, 400)]
     fetches = fetch_rows(requests)
-    assert len(calls) == 1
+    assert len(rounds) == 2
     assert_same(
         read_rows(channel, 3, 90, fetches[0]), np.asarray(array[3:90, 1])
     )

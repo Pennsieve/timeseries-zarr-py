@@ -176,17 +176,21 @@ through `shard_read.py` and `read_plan.py`. `read_plan.py` turns a shard index
 and a block of chunks into byte ranges. It joins chunks that touch, splits a
 range above `RANGE_MAX_BYTES`, and lists the chunks the shard lacks.
 `shard_read.py` parses the shard index and decodes each chunk in the calling
-thread with `numcodecs`. Neither module imports zarr. `zarr_io.py` fetches the
-ranges through the zarr store and keeps the shard indexes of an open bundle in a
-cache of `SHARD_INDEX_CACHE_BYTES`. `close_store` drops them. An array with any
-other chain, the `runs` array, and `read_int` read through zarr.
+thread with `numcodecs`. Neither module imports zarr. `store_read.py` fetches
+the ranges. An `FsspecStore` reads with one call to its filesystem, a
+`LocalStore` reads with `os.pread`, and any other store takes one gather of
+`get`. `zarr_io.py` keeps the shard indexes of an open bundle in a cache of
+`SHARD_INDEX_CACHE_BYTES`. A cold index read also fetches the indexes of the
+nearest shards of the same array, up to `SHARD_INDEX_PREFETCH_BYTES`.
+`close_store` drops the cache. An array with any other chain, the `runs` array,
+and `read_int` read through zarr.
 
 An array with a channel axis may have chunks and shards that split axis 1. A
 shard index lists its chunks in slot-major order whatever order the chunks lie
 in the shard object. `read_columns` reads a range of channels, and
 `ChannelArray` reads one channel through `read_rows`. `fetch_rows` fetches the
-shards of many reads in one store call. It takes every cold index in one gather
-and every data range in a second. `stack_channels` plans every channel, fetches
+shards of many reads. It takes every cold index in one store call and every
+data range in a second. `stack_channels` plans every channel, fetches
 once, then decodes the channels on its thread pool.
 
 ## Validation
