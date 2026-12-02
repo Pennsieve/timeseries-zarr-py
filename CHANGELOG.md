@@ -101,4 +101,6 @@ no longer opens each array. It parses the metadata of a continuous group from
 the root `zarr.json` without zarr, and builds the zarr array of a continuous
 channel on its first read. `Level` objects of a channel build on first access.
 `Bundle.root` holds every node, and its first access parses the continuous
-groups through zarr.
+groups through zarr. `ContinuousChannel.runs_array` and `Bundle.root` are
+read-only properties and no longer constructor fields, so passing either as a
+keyword or to `dataclasses.replace` raises `TypeError`.
