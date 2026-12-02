@@ -1,13 +1,17 @@
+import asyncio
+
 import numpy as np
 import pytest
 from zarr.abc.store import RangeByteRequest, SuffixByteRequest
 from zarr.buffer import default_buffer_prototype
+from zarr.errors import ZarrUserWarning
 from zarr.storage import FsspecStore, LocalStore, MemoryStore, StorePath
 
 from timeseries_zarr.store_read import get_objects
 
 fsspec = pytest.importorskip("fsspec")
 
+from fsspec.asyn import AsyncFileSystem  # noqa: E402
 from fsspec.implementations.asyn_wrapper import (  # noqa: E402
     AsyncFileSystemWrapper,
 )
@@ -38,6 +42,35 @@ class _CountingFileSystem(LocalFileSystem):
             return super().cat_ranges(paths, starts, ends, *args, **kwargs)
         finally:
             self._inside = False
+
+
+class _LoopFileSystem(AsyncFileSystem):
+    """Read local files on a loop of its own, with no sync_fs attribute."""
+
+    cachable = False
+
+    def __init__(self):
+        super().__init__(asynchronous=False)
+        self.calls = []
+
+    async def _cat_file(self, path, start=None, end=None, **kwargs):
+        self.calls.append(("cat_file", 1))
+        return LocalFileSystem().cat_file(path, start, end)
+
+    async def _cat_ranges(self, paths, starts, ends, **kwargs):
+        self.calls.append(("cat_ranges", len(paths)))
+        self.loops.append(asyncio.get_running_loop())
+        return [
+            LocalFileSystem().cat_file(path, start, end)
+            for path, start, end in zip(paths, starts, ends, strict=True)
+        ]
+
+
+def _loop_store(directory):
+    filesystem = _LoopFileSystem()
+    filesystem.loops = []
+    with pytest.warns(ZarrUserWarning):
+        return FsspecStore(filesystem, path=str(directory), read_only=True)
 
 
 def _local(directory):
@@ -155,6 +188,27 @@ def test_a_synchronous_filesystem_reads_many_requests_in_one_call(directory):
         ]
     )
     assert store.fs.sync_fs.calls == [("cat_ranges", 3)]
+
+
+def test_a_loop_filesystem_without_sync_fs_reads_on_its_own_loop(directory):
+    store = _loop_store(directory)
+    assert not hasattr(store.fs, "sync_fs")
+    found = get_objects(
+        [
+            (StorePath(store, "a/object"), RangeByteRequest(0, 8)),
+            (StorePath(store, "a/other"), SuffixByteRequest(8)),
+        ]
+    )
+    assert [_bytes(value) for value in found] == [DATA[:8], DATA[::-1][-8:]]
+    assert store.fs.calls == [("cat_ranges", 2)]
+    assert store.fs.loops == [store.fs.loop]
+
+
+def test_a_loop_filesystem_reads_one_request_in_one_call(directory):
+    store = _loop_store(directory)
+    [found] = get_objects([(StorePath(store, "a/object"), None)])
+    assert _bytes(found) == DATA
+    assert store.fs.calls == [("cat_file", 1)]
 
 
 def test_a_failed_read_comes_back_as_an_exception(directory, monkeypatch):

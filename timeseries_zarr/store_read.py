@@ -3,7 +3,7 @@
 import asyncio
 import os
 from collections.abc import Sequence
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -11,6 +11,9 @@ from zarr.abc.store import RangeByteRequest, Store, SuffixByteRequest
 from zarr.buffer import default_buffer_prototype
 from zarr.core.sync import sync
 from zarr.storage import FsspecStore, LocalStore, StorePath
+
+if TYPE_CHECKING:
+    from fsspec.spec import AbstractFileSystem
 
 type ByteRequest = RangeByteRequest | SuffixByteRequest | None
 type ObjectRequest = tuple[StorePath, ByteRequest]
@@ -24,8 +27,9 @@ def get_objects(requests: Sequence[ObjectRequest]) -> list[Fetched]:
 
     A request names an object and a byte range, or the whole object when the
     range is None. An FsspecStore over a filesystem with a synchronous
-    implementation reads through that filesystem in the calling thread, and
-    one over an asynchronous filesystem makes one call on the zarr event loop.
+    implementation, or over one that runs blocking calls on its own loop,
+    reads through that filesystem in the calling thread. One over a filesystem
+    made with asynchronous=True makes one call on the zarr event loop.
     A LocalStore reads with os.pread in the calling thread. Any other store
     gets every request in one gather.
 
@@ -90,7 +94,7 @@ def _get_fsspec(
     bounds = [_bounds(byte_range) for _, byte_range in requests]
     starts = [start for start, _ in bounds]
     ends = [end for _, end in bounds]
-    synchronous = getattr(store.fs, "sync_fs", None)
+    synchronous = _blocking_filesystem(store)
     values: list[object]
     if synchronous is None:
         values = sync(store.fs._cat_ranges(paths, starts, ends))  # noqa: SLF001
@@ -102,6 +106,22 @@ def _get_fsspec(
     else:
         values = synchronous.cat_ranges(paths, starts, ends, on_error="return")
     return [_fsspec_value(store, value) for value in values]
+
+
+def _blocking_filesystem(
+    store: FsspecStore,
+) -> "AbstractFileSystem | None":
+    """Return the filesystem object whose blocking calls read for the store.
+
+    That is the synchronous filesystem under a wrapper, or a filesystem that
+    runs its blocking calls on a loop of its own. Both read in one hop from the
+    calling thread. A filesystem made with asynchronous=True has no loop of its
+    own, so this returns None and the read runs on the zarr loop.
+    """
+    wrapped = getattr(store.fs, "sync_fs", None)
+    if wrapped is not None:
+        return wrapped
+    return None if store.fs.asynchronous else store.fs
 
 
 def _fsspec_value(store: FsspecStore, value: object) -> Fetched:
