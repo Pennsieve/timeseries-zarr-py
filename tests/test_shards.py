@@ -2,6 +2,7 @@ import inspect
 import resource
 import struct
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import google_crc32c
@@ -22,6 +23,8 @@ from timeseries_zarr.shards import (
     FileShardSink,
     ShardLayout,
     ShardWriter,
+    TimeShardLayout,
+    TimeSlotWriter,
 )
 from timeseries_zarr.zarr_io import create_array, open_group, shard_layout
 
@@ -827,3 +830,274 @@ def test_zarr_reads_back_the_arrays_that_were_written_by_column(
     reopened = zarr.open_group(LocalStore(tmp_path), mode="r")["a"]
     assert np.array_equal(reopened[:], values)
     assert np.array_equal(reopened[:, 1], values[:, 1])
+
+
+# Time layout: chunks that span several columns
+
+GROUP = 4
+SLOTS = 3
+SLOT_ROWS = CHUNK_ROWS * SLOTS
+TIME_ROWS = CHUNK_ROWS * 7 + 13
+TIME_CHANNELS = [
+    pytest.param(8, id="divisible"),
+    pytest.param(10, id="padded"),
+    pytest.param(3, id="narrower-than-a-chunk"),
+]
+
+
+def time_layout(array_dir, length, channels, dtype, trailing, codec):
+    fill = float("nan") if np.issubdtype(dtype, np.floating) else 0
+
+    def open_sink(index):
+        key = shard_key(index, (0, *trailing))
+        return FileShardSink(array_dir / "c" / key)
+
+    return TimeShardLayout(
+        dtype=np.dtype(dtype),
+        chunk_rows=CHUNK_ROWS,
+        chunk_columns=GROUP,
+        columns=channels,
+        slots_per_shard=SLOTS,
+        trailing_shape=trailing,
+        length=length,
+        codec=codec,
+        fill_value=fill,
+        open_sink=open_sink,
+    )
+
+
+def time_values(length, channels, dtype, trailing):
+    values = make_values(length * channels, dtype, trailing, seed=3)
+    return values.reshape(length, channels, *trailing)
+
+
+def write_time(path, values, codec, pushes=None):
+    """Write values through a TimeSlotWriter and return its shard files.
+
+    pushes lists (column, start, stop) row ranges in push order. The default
+    pushes each column whole, in column order.
+    """
+    length, channels, *trailing = values.shape
+    writer = TimeSlotWriter(
+        time_layout(
+            path, length, channels, values.dtype, tuple(trailing), codec
+        )
+    )
+    if pushes is None:
+        pushes = [(column, 0, length) for column in range(channels)]
+    for column, start, stop in pushes:
+        writer.push(column, values[start:stop, column])
+    writer.finish()
+    return shard_files(path)
+
+
+def zarr_time_array(path, values, compressor):
+    """Write values as one array in the time layout through zarr."""
+    length, channels, *trailing = values.shape
+    width = -(-channels // GROUP) * GROUP
+    sharding = ShardingCodec(
+        chunk_shape=(CHUNK_ROWS, GROUP, *trailing),
+        codecs=[BytesCodec(endian="little"), compressor],
+        subchunk_write_order="lexicographic",
+    )
+    fill = float("nan") if np.issubdtype(values.dtype, np.floating) else 0
+    array = zarr.create_array(
+        LocalStore(path),
+        name="a",
+        shape=values.shape,
+        chunks=(SLOT_ROWS, width, *trailing),
+        dtype=values.dtype,
+        serializer=sharding,
+        compressors=None,
+        filters=None,
+        fill_value=fill,
+        dimension_names=("time", "channel", *[None] * len(trailing)),
+    )
+    array[:] = values
+    return array
+
+
+def random_pushes(length, channels, seed):
+    """Return every column split into random blocks, interleaved at random."""
+    rng = np.random.default_rng(seed)
+    queues = []
+    for column in range(channels):
+        cuts = sorted(rng.choice(length + 1, size=6, replace=False).tolist())
+        bounds = [0, *cuts, length]
+        blocks = [(column, a, b) for a, b in zip(bounds, bounds[1:]) if a < b]
+        queues.append(blocks)
+    pushes = []
+    while any(queues):
+        column = int(rng.choice([c for c, queue in enumerate(queues) if queue]))
+        pushes.append(queues[column].pop(0))
+    return pushes
+
+
+@needs_write_order
+@pytest.mark.parametrize("channels", TIME_CHANNELS)
+@pytest.mark.parametrize(("codec", "compressor"), COLUMN_CODECS)
+@pytest.mark.parametrize(("dtype", "trailing"), COLUMN_ARRAYS)
+def test_time_slot_shards_equal_the_bytes_zarr_writes(
+    tmp_path, channels, codec, compressor, dtype, trailing
+):
+    values = time_values(TIME_ROWS, channels, dtype, trailing)
+    zarr_time_array(
+        tmp_path / "zarr",
+        values,
+        compressor(np.dtype(dtype).itemsize),
+    )
+    ours = write_time(tmp_path / "ours" / "a", values, codec)
+    assert ours == shard_files(tmp_path / "zarr" / "a")
+    assert len(ours) == 3
+
+
+@pytest.mark.parametrize(("dtype", "trailing"), COLUMN_ARRAYS)
+def test_zarr_reads_back_the_time_slot_shards(tmp_path, dtype, trailing):
+    values = time_values(TIME_ROWS, 10, dtype, trailing)
+    write_time(tmp_path / "a", values, ChunkCodec("blosc", 3, "zstd"))
+    group = open_group(tmp_path)
+    array = create_array(
+        group,
+        "a",
+        values.shape,
+        dtype,
+        (CHUNK_ROWS, GROUP, *trailing),
+        (SLOT_ROWS, 12, *trailing),
+        {},
+        ChunkCodec("blosc", 3, "zstd"),
+        dimension_names=("time", "channel", *[None] * len(trailing)),
+    )
+    assert np.array_equal(array[:], values)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_any_push_order_and_split_gives_the_same_shards(tmp_path, seed):
+    values = time_values(TIME_ROWS, 10, np.float32, ())
+    codec = ChunkCodec("blosc", 3, "zstd")
+    expected = write_time(tmp_path / "sequential", values, codec)
+    pushes = random_pushes(TIME_ROWS, 10, seed)
+    assert write_time(tmp_path / "split", values, codec, pushes) == expected
+
+
+def test_a_column_may_run_whole_slots_ahead_of_the_others(tmp_path):
+    values = time_values(TIME_ROWS, 5, np.float32, ())
+    codec = ChunkCodec("zstd", 3)
+    expected = write_time(tmp_path / "sequential", values, codec)
+    pushes = [(4, 0, TIME_ROWS)] + [
+        (column, 0, TIME_ROWS) for column in range(4)
+    ]
+    assert write_time(tmp_path / "ahead", values, codec, pushes) == expected
+
+
+def test_columns_pushed_from_several_threads_give_the_same_shards(tmp_path):
+    values = time_values(TIME_ROWS * 4, 10, np.float32, ())
+    codec = ChunkCodec("blosc", 3, "zstd")
+    expected = write_time(tmp_path / "sequential", values, codec)
+    writer = TimeSlotWriter(
+        time_layout(
+            tmp_path / "threads", values.shape[0], 10, np.float32, (), codec
+        )
+    )
+
+    def run(column):
+        rng = np.random.default_rng(column)
+        position = 0
+        while position < values.shape[0]:
+            step = int(rng.integers(1, 3 * CHUNK_ROWS))
+            writer.push(column, values[position : position + step, column])
+            position += step
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        list(pool.map(run, range(10)))
+    writer.finish()
+    assert shard_files(tmp_path / "threads") == expected
+
+
+@pytest.mark.parametrize("block", [1, 17, CHUNK_ROWS, CHUNK_ROWS + 1])
+def test_columns_that_advance_together_hold_at_most_two_slots(tmp_path, block):
+    values = time_values(TIME_ROWS, 10, np.float32, ())
+    writer = TimeSlotWriter(
+        time_layout(
+            tmp_path, TIME_ROWS, 10, np.float32, (), ChunkCodec("zstd", 3)
+        )
+    )
+    most = 0
+    for start in range(0, TIME_ROWS, block):
+        for column in range(10):
+            writer.push(column, values[start : start + block, column])
+            most = max(most, writer.pending_slots)
+    writer.finish()
+    assert most <= 2
+    assert writer.pending_slots == 0
+
+
+def test_a_shard_opens_with_its_first_slot_and_closes_with_its_last(tmp_path):
+    values = time_values(SLOT_ROWS * 2, 4, np.float32, ())
+    opened = []
+    base = time_layout(
+        tmp_path, SLOT_ROWS * 2, 4, np.float32, (), ChunkCodec("zstd", 3)
+    )
+
+    def open_sink(index):
+        opened.append(index)
+        return base.open_sink(index)
+
+    layout = replace(base, open_sink=open_sink)
+    writer = TimeSlotWriter(layout)
+    for column in range(4):
+        writer.push(column, values[: CHUNK_ROWS - 1, column])
+    assert opened == []
+    for column in range(4):
+        writer.push(column, values[CHUNK_ROWS - 1 : SLOT_ROWS, column])
+    assert opened == [0]
+    for column in range(4):
+        writer.push(column, values[SLOT_ROWS:, column])
+    writer.finish()
+    assert opened == [0, 1]
+    assert sorted(shard_files(tmp_path)) == ["0/0", "1/0"]
+
+
+def test_time_slot_writer_with_no_rows_writes_no_shard(tmp_path):
+    values = time_values(0, 4, np.float32, ())
+    assert write_time(tmp_path, values, ChunkCodec("zstd", 3)) == {}
+
+
+def test_time_slot_writer_marks_the_slots_past_the_end_missing(tmp_path):
+    values = time_values(CHUNK_ROWS + 1, 4, np.float32, ())
+    files = write_time(tmp_path, values, ChunkCodec("zstd", 3))
+    table, _ = split_shard(files["0/0"], slots=SLOTS)
+    assert np.all(table[:2] != MISSING)
+    assert np.all(table[2:] == MISSING)
+
+
+def test_time_slot_writer_rejects_a_column_out_of_range(tmp_path):
+    layout = time_layout(tmp_path, 10, 4, np.float32, (), ZSTD3)
+    with pytest.raises(ValueError, match="column must be from 0 to 3"):
+        TimeSlotWriter(layout).push(4, np.zeros(1, np.float32))
+
+
+def test_time_slot_writer_rejects_another_dtype(tmp_path):
+    layout = time_layout(tmp_path, 10, 4, np.float32, (), ZSTD3)
+    with pytest.raises(ValueError, match="dtype"):
+        TimeSlotWriter(layout).push(0, np.zeros(1, np.float64))
+
+
+def test_time_slot_writer_rejects_another_row_shape(tmp_path):
+    layout = time_layout(tmp_path, 10, 4, np.float32, (2,), ZSTD3)
+    with pytest.raises(ValueError, match="row has shape"):
+        TimeSlotWriter(layout).push(0, np.zeros((1, 3), np.float32))
+
+
+def test_time_slot_writer_rejects_rows_past_the_length(tmp_path):
+    layout = time_layout(tmp_path, 10, 4, np.float32, (), ZSTD3)
+    with pytest.raises(ValueError, match="column 1 has 10 rows, got 11"):
+        TimeSlotWriter(layout).push(1, np.zeros(11, np.float32))
+
+
+def test_time_slot_writer_rejects_a_finish_short_of_the_length(tmp_path):
+    layout = time_layout(tmp_path, 10, 2, np.float32, (), ZSTD3)
+    writer = TimeSlotWriter(layout)
+    writer.push(0, np.zeros(10, np.float32))
+    writer.push(1, np.zeros(9, np.float32))
+    with pytest.raises(ValueError, match="column 1 has 10 rows, got 9"):
+        writer.finish()
