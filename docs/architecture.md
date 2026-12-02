@@ -190,8 +190,15 @@ shard index lists its chunks in slot-major order whatever order the chunks lie
 in the shard object. `read_columns` reads a range of channels, and
 `ChannelArray` reads one channel through `read_rows`. `fetch_rows` fetches the
 shards of many reads. It takes every cold index in one store call and every
-data range in a second. `stack_channels` plans every channel, fetches
-once, then decodes the channels on its thread pool.
+data range in a second.
+
+`read_into` reads many requests into arrays the caller owns. It takes every
+cold index in one store call. It then splits the data ranges into tasks of at
+most `READ_BATCH_BYTES`. Each task fetches its ranges and decodes their chunks
+into the arrays. The tasks run on the pool of `read_pool.py`, which has
+`READ_WORKERS` threads. `read_rows` and `read_columns` read through the same
+tasks, and `stack_channels` calls `read_into` with `max_workers` as the number
+of tasks in flight.
 
 ## Validation
 

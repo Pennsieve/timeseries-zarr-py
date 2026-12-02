@@ -2,9 +2,11 @@ import dataclasses
 import re
 import sys
 import threading
+import time
 
 import numpy as np
 import pytest
+from zarr.abc.store import SuffixByteRequest
 
 from tests.conftest import (
     ODD_OFFSET_US,
@@ -16,7 +18,7 @@ from tests.conftest import (
     write_pair_bundle,
 )
 from tests.test_read_continuous import _hand_build, _hand_nodes
-from timeseries_zarr import read_continuous, stack, zarr_io
+from timeseries_zarr import read_pool, stack, zarr_io
 from timeseries_zarr.convert import CHANNEL_DIMENSION, TIME_COLUMN
 from timeseries_zarr.extras import missing_extra_message
 from timeseries_zarr.read_bundle import open_bundle
@@ -412,24 +414,19 @@ def test_stack_channels_matches_bundle_stack(odd):
 
 
 def _wrap_reads(monkeypatch, before):
-    """Call before with each array that a stack of channels reads.
+    """Call before with each array that a stack reads, once for each task.
 
-    Old-form channels read through read_continuous.read_rows and group
-    channels through stack.read_columns.
+    A decode task fetches and decodes a batch of byte ranges. The argument has
+    the path of an array that the batch reads.
     """
-    read_rows = read_continuous.read_rows
-    read_columns = stack.read_columns
+    real = zarr_io._decode_batch
 
-    def wrapped(array, start, stop, fetch=None):
-        before(array)
-        return read_rows(array, start, stop, fetch)
+    def wrapped(batch, placements):
+        for number in dict.fromkeys(item.read for item in batch):
+            before(placements[number]._layout)
+        return real(batch, placements)
 
-    def wrapped_columns(array, start, stop, first, last, fetch=None):
-        before(array)
-        return read_columns(array, start, stop, first, last, fetch)
-
-    monkeypatch.setattr(read_continuous, "read_rows", wrapped)
-    monkeypatch.setattr(stack, "read_columns", wrapped_columns)
+    monkeypatch.setattr(zarr_io, "_decode_batch", wrapped)
 
 
 def _record_paths(monkeypatch):
@@ -448,7 +445,7 @@ def _assert_same_stack(stack, expected):
     )
 
 
-@pytest.mark.parametrize("max_workers", [2, 8])
+@pytest.mark.parametrize("max_workers", [2, 8, 32])
 @pytest.mark.parametrize(
     ("fixture", "options"),
     [
@@ -488,13 +485,13 @@ def test_stack_accepts_a_numpy_integer_max_workers(odd):
     ("fixture", "indices", "member", "array"),
     [("odd", [0, 2], "max", "minmax"), ("pair", [0, 1], "count", "count")],
 )
-def test_stack_reads_one_array_per_channel(
+def test_stack_reads_the_array_of_each_channel(
     request, monkeypatch, fixture, indices, member, array
 ):
     bundle = request.getfixturevalue(fixture)
     paths = _record_paths(monkeypatch)
     bundle.stack(indices, level=1, member=member, max_workers=2)
-    assert sorted(paths) == [f"{index}/1/{array}" for index in indices]
+    assert sorted(set(paths)) == [f"{index}/1/{array}" for index in indices]
 
 
 def test_stack_rejects_channels_before_it_reads(odd, monkeypatch):
@@ -528,31 +525,62 @@ def test_threaded_stack_raises_the_first_failure_in_index_order(
         odd.stack(indices, max_workers=2)
 
 
+def _count_tasks_at_once(monkeypatch):
+    """Return a dict whose most key is the most decode tasks running at once."""
+    state = {"now": 0, "most": 0}
+    lock = threading.Lock()
+
+    def hold(array):
+        with lock:
+            state["now"] += 1
+            state["most"] = max(state["most"], state["now"])
+        time.sleep(0.02)
+        with lock:
+            state["now"] -= 1
+
+    _wrap_reads(monkeypatch, hold)
+    return state
+
+
 def test_threaded_stack_reads_two_channels_at_once(odd, monkeypatch):
-    barrier = threading.Barrier(2, timeout=5)
-    _wrap_reads(monkeypatch, lambda array: barrier.wait())
+    state = _count_tasks_at_once(monkeypatch)
     stack = odd.stack([0, 2], max_workers=2)
     assert stack.values.shape == (2, 3000)
+    assert state["most"] == 2
 
 
-def test_stack_with_one_worker_reads_one_channel_at_a_time(odd, monkeypatch):
-    barrier = threading.Barrier(2, timeout=0.2)
-    _wrap_reads(monkeypatch, lambda array: barrier.wait())
-    with pytest.raises(threading.BrokenBarrierError):
-        odd.stack([0, 2], max_workers=1)
+def test_stack_runs_no_more_tasks_at_once_than_max_workers(odd, monkeypatch):
+    state = _count_tasks_at_once(monkeypatch)
+    odd.stack([0, 2], max_workers=3)
+    assert 2 <= state["most"] <= 3
 
 
-@pytest.mark.parametrize(("indices", "max_workers"), [([0, 2], 1), ([2], 4)])
-def test_stack_with_one_worker_reads_on_the_calling_thread(
-    odd, monkeypatch, indices, max_workers
-):
+def test_stack_with_one_worker_reads_one_task_at_a_time(odd, monkeypatch):
+    state = _count_tasks_at_once(monkeypatch)
+    odd.stack([0, 2], max_workers=1)
+    assert state["most"] == 1
+
+
+def test_stack_with_one_worker_reads_on_the_calling_thread(odd, monkeypatch):
     threads = []
     _wrap_reads(
         monkeypatch, lambda array: threads.append(threading.get_ident())
     )
-    odd.stack(indices, max_workers=max_workers)
+    odd.stack([0, 2], max_workers=1)
     assert threads
     assert set(threads) == {threading.get_ident()}
+
+
+def test_stack_builds_no_thread_pool_for_each_call(odd, monkeypatch):
+    pool = read_pool.read_pool()
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("a pool was built")
+
+    monkeypatch.setattr(read_pool, "ThreadPoolExecutor", refuse)
+    odd.stack([0, 2], max_workers=4)
+    odd.stack([0, 2], max_workers=4)
+    assert read_pool.read_pool() is pool
 
 
 def test_stack_channels_matches_bundle_stack_with_max_workers(odd):
@@ -697,12 +725,17 @@ def test_stack_matches_the_zarr_path(
     _assert_same_stack(batched, expected)
 
 
-def _count_store_rounds(monkeypatch):
+def _count_index_rounds(monkeypatch):
+    """Return a list that gets one entry for each call that reads indexes."""
     rounds = []
     real = zarr_io.get_objects
 
     def counting(requests):
-        rounds.append(len(requests))
+        if any(
+            isinstance(byte_range, SuffixByteRequest)
+            for _, byte_range in requests
+        ):
+            rounds.append(len(requests))
         return real(requests)
 
     monkeypatch.setattr(zarr_io, "get_objects", counting)
@@ -710,23 +743,23 @@ def _count_store_rounds(monkeypatch):
 
 
 @pytest.mark.parametrize("max_workers", [1, 4])
-def test_stack_reads_the_store_in_at_most_two_rounds(
+def test_stack_reads_every_cold_index_in_one_call(
     odd, monkeypatch, max_workers
 ):
-    rounds = _count_store_rounds(monkeypatch)
-    odd.stack([0, 2], max_workers=max_workers)
-    assert 1 <= len(rounds) <= 2
+    zarr_io._SHARD_INDEXES.evict_store(odd.root.store)
+    rounds = _count_index_rounds(monkeypatch)
+    odd.stack([0, 2], 0, 100_000, max_workers=max_workers)
+    assert len(rounds) == 1
 
 
-def test_stack_of_one_channel_reads_the_store_in_at_most_two_rounds(
-    odd, monkeypatch
-):
-    rounds = _count_store_rounds(monkeypatch)
-    odd.stack([2], level=1, member="max")
-    assert 1 <= len(rounds) <= 2
+def test_stack_reads_a_warm_index_in_no_call(odd, monkeypatch):
+    odd.stack([0, 2], 0, 100_000)
+    rounds = _count_index_rounds(monkeypatch)
+    odd.stack([0, 2], 0, 100_000)
+    assert rounds == []
 
 
-def test_stack_fetches_before_it_decodes(odd, monkeypatch):
+def test_each_task_of_a_stack_fetches_before_it_decodes(odd, monkeypatch):
     events = []
     real = zarr_io.get_objects
 
@@ -735,10 +768,16 @@ def test_stack_fetches_before_it_decodes(odd, monkeypatch):
         return real(requests)
 
     monkeypatch.setattr(zarr_io, "get_objects", recording)
-    _wrap_reads(monkeypatch, lambda array: events.append("decode"))
+    decode = zarr_io._Placement.place_range
+
+    def decoding(self, *args):
+        events.append("decode")
+        return decode(self, *args)
+
+    monkeypatch.setattr(zarr_io._Placement, "place_range", decoding)
     odd.stack([0, 2], max_workers=1)
-    assert events[-2:] == ["decode", "decode"]
-    assert set(events[:-2]) == {"fetch"}
+    assert events[0] == "fetch"
+    assert "decode" in events
 
 
 # Continuous groups
@@ -770,13 +809,16 @@ def grouped(tmp_path_factory):
 def block_reads(monkeypatch):
     """Record the channel range of each read of a block of channels."""
     reads = []
-    read_columns = stack.read_columns
+    read_into = stack.read_into
 
-    def recorded(array, start, stop, first, last, fetch=None):
-        reads.append((array.path, first, last))
-        return read_columns(array, start, stop, first, last, fetch)
+    def recorded(requests, max_workers=1):
+        reads.extend(
+            (read.array.path, read.first_column, read.stop_column)
+            for read in requests
+        )
+        return read_into(requests, max_workers)
 
-    monkeypatch.setattr(stack, "read_columns", recorded)
+    monkeypatch.setattr(stack, "read_into", recorded)
     return reads
 
 
