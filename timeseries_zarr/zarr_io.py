@@ -81,6 +81,8 @@ _FSSPEC = "fsspec"
 _REMOTE_EXTRA = "remote"
 _INDEX_ENTRY_BYTES = 16
 _INDEX_CHECKSUM_BYTES = 4
+_LAYOUT_ATTRIBUTE = "_tsz_read_layout"
+_UNSET = object()
 _SHARD_INDEXES = ShardIndexCache(SHARD_INDEX_CACHE_BYTES)
 
 
@@ -562,20 +564,26 @@ def _chunk_codec(
     Raises:
         ValueError: If the codec chain is anything else.
     """
-    found = f"{path} has codecs {metadata.codecs}"
+
+    def found() -> str:
+        return f"{path} has codecs {metadata.codecs}"
+
     match metadata.codecs:
         case (ShardingCodec() as sharding,):
             pass
         case _:
-            raise ValueError(f"{found}; expected one sharding_indexed codec")
+            raise ValueError(f"{found()}; expected one sharding_indexed codec")
     # A one-byte dtype has no byte order, and zarr stores None for it.
     endians = ("little", None) if dtype.itemsize == 1 else ("little",)
-    inner = (
-        "bytes (little-endian) then zstd without a checksum, or bytes "
-        "(little-endian) then blosc with cname zstd or lz4 and a typesize "
-        f"of {dtype.itemsize}"
-        + (", bitshuffle, and block size 0" if writer else "")
-    )
+
+    def inner() -> str:
+        return (
+            "bytes (little-endian) then zstd without a checksum, or bytes "
+            "(little-endian) then blosc with cname zstd or lz4 and a "
+            f"typesize of {dtype.itemsize}"
+            + (", bitshuffle, and block size 0" if writer else "")
+        )
+
     match sharding.codecs:
         case (
             BytesCodec(endian=endian),
@@ -598,18 +606,18 @@ def _chunk_codec(
         ):
             codec = ChunkCodec("blosc", int(level), cname)
         case _:
-            raise ValueError(f"{found}; the inner codecs must be {inner}")
+            raise ValueError(f"{found()}; the inner codecs must be {inner()}")
     match sharding.index_codecs:
         case (BytesCodec(endian="little"), Crc32cCodec()):
             pass
         case _:
             raise ValueError(
-                f"{found}; the index codecs must be bytes (little-endian) "
+                f"{found()}; the index codecs must be bytes (little-endian) "
                 "then crc32c"
             )
     if sharding.index_location != "end":
         raise ValueError(
-            f"{found}; the index location must be end, got "
+            f"{found()}; the index location must be end, got "
             f"{sharding.index_location}"
         )
     return codec
@@ -621,7 +629,8 @@ def read_layout(array: Array[Any]) -> ReadLayout | None:
     An array has a layout when it holds the chain that shard_layout writes and
     its dtype is little-endian. Its chunks and shards hold whole rows or, from
     axis 2 on, whole trailing axes. A blosc chunk may use any shuffle and block
-    size. The store may be read-only.
+    size. The store may be read-only. The call computes the layout once for an
+    array object and returns the same value afterward.
 
     Args:
         array: The array to read.
@@ -630,15 +639,23 @@ def read_layout(array: Array[Any]) -> ReadLayout | None:
         The layout, or None when the array is anything else. The array then
         reads through zarr.
     """
-    channel_axis = False
+    cached = array.__dict__.get(_LAYOUT_ATTRIBUTE, _UNSET)
+    if cached is _UNSET:
+        cached = array.__dict__[_LAYOUT_ATTRIBUTE] = _compute_read_layout(array)
+    return cast("ReadLayout | None", cached)
+
+
+def _compute_read_layout(array: Array[Any]) -> ReadLayout | None:
+    """Return the layout of array without a cache, or None."""
+    chunks, shards = array.chunks, array.shards
+    whole_rows = shards is not None and (
+        chunks[1:] == shards[1:] == array.shape[1:]
+    )
+    channel_axis = not whole_rows
     try:
-        chain = _check_chain(array, writer=False)
+        chain = _check_chain(array, writer=False, split_channels=channel_axis)
     except ValueError:
-        try:
-            chain = _check_chain(array, writer=False, split_channels=True)
-        except ValueError:
-            return None
-        channel_axis = True
+        return None
     if chain.dtype != chain.dtype.newbyteorder("<"):
         return None
     metadata = chain.metadata
@@ -648,7 +665,6 @@ def read_layout(array: Array[Any]) -> ReadLayout | None:
         position = (*shard, *(0,) * (dimensions - len(shard)))
         return array.store_path / metadata.encode_chunk_key(position)
 
-    chunks, shards = array.chunks, array.shards
     return ReadLayout(
         path=array.path,
         dtype=chain.dtype,

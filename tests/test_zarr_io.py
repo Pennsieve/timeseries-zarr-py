@@ -2036,6 +2036,38 @@ def test_read_layout_names_the_shard_object_of_each_shard(tmp_path):
     assert wide.shard_path((1,)).path == "wide/c/1/0"
 
 
+def test_read_layout_is_computed_once_for_an_array(tmp_path, monkeypatch):
+    array = sharded_array(tmp_path)
+    first = read_layout(array)
+    monkeypatch.setattr(zarr_io, "_check_chain", lambda *a, **k: 1 / 0)
+    assert read_layout(array) is first
+
+
+def test_read_layout_remembers_that_an_array_has_none(tmp_path, monkeypatch):
+    array = _foreign_v2(tmp_path)
+    assert read_layout(array) is None
+    monkeypatch.setattr(zarr_io, "_check_chain", lambda *a, **k: 1 / 0)
+    assert read_layout(array) is None
+
+
+def test_read_layout_checks_the_chain_once_for_a_channel_axis(
+    tmp_path, monkeypatch
+):
+    array = sharded_array(
+        tmp_path, (500, 4), np.float32, chunks=(64, 2), shards=(256, 4)
+    )
+    check_chain = zarr_io._check_chain
+    calls = []
+
+    def counting(checked, **kwargs):
+        calls.append(kwargs)
+        return check_chain(checked, **kwargs)
+
+    monkeypatch.setattr(zarr_io, "_check_chain", counting)
+    assert read_layout(array).channel_axis
+    assert len(calls) == 1
+
+
 def test_read_layout_accepts_a_read_only_store(tmp_path):
     sharded_array(tmp_path)
     array = zarr.open_array(
