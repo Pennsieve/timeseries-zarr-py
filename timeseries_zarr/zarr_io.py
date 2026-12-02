@@ -1614,11 +1614,14 @@ class _Destination:
             are outs, or None when outs are separate arrays.
         select: The index along the last axis of a row to keep, or None to
             keep the whole row. A kept index drops that axis from outs.
+        rows_block: The array of shape (channels, rows) whose row k is
+            outs[k], or None when outs are not rows of one array.
     """
 
     outs: tuple[npt.NDArray[Any], ...]
     block: npt.NDArray[Any] | None = None
     select: int | None = None
+    rows_block: npt.NDArray[Any] | None = None
 
 
 def _allocate(
@@ -1848,6 +1851,15 @@ class _Placement:
             return
         start_column = max(first_column, plan.first_column)
         stop_column = min(end_column, plan.stop_column)
+        if destination.rows_block is not None and destination.select is None:
+            destination.rows_block[
+                start_column - plan.first_column : stop_column
+                - plan.first_column,
+                rows,
+            ] = scratch[
+                part, start_column - first_column : stop_column - first_column
+            ].T
+            return
         for channel in range(start_column, stop_column):
             source = scratch[part, channel - first_column]
             if destination.select is not None:
@@ -1906,6 +1918,10 @@ class BlockRead:
             axes exclude the last axis of a row.
         select: The index along the last axis of a row to read, or None to
             read the whole row.
+        rows_block: An array of shape (channels, rows) whose row k is
+            outs[k], or None when outs are not rows of one array. A chunk of
+            several channels then fills its rows of the block with one
+            copy.
     """
 
     array: ArrayLike
@@ -1915,6 +1931,7 @@ class BlockRead:
     stop_column: int
     outs: Sequence[npt.NDArray[Any]]
     select: int | None = None
+    rows_block: npt.NDArray[Any] | None = None
 
 
 type _DirectRead = tuple[ReadLayout, _DirectPlan, _Destination]
@@ -1931,7 +1948,8 @@ def read_into(
     pool that every read shares. One task runs on the calling thread. A chunk
     that fills whole contiguous rows of an out decodes into it. Any other
     chunk decodes into scratch memory and the rows that the read needs are
-    copied from there. A chunk or shard object that is absent takes the fill
+    copied from there, in one copy for all channels of the chunk when a
+    request has a rows_block. A chunk or shard object that is absent takes the fill
     value of its array. An array with no layout from read_layout reads through
     zarr.
 
@@ -1980,7 +1998,7 @@ def _destination(
     wanted = 0 if plan is None else plan.stop - plan.start
     outs = tuple(read.outs)
     _check_outs(read, max(0, stop - first), wanted)
-    return _Destination(outs, None, read.select)
+    return _Destination(outs, None, read.select, read.rows_block)
 
 
 def _check_outs(read: BlockRead, width: int, rows: int) -> None:

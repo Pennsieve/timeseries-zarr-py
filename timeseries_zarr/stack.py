@@ -321,6 +321,22 @@ def _plan_reads(
     return requests, sources
 
 
+def _rows_block(
+    values: npt.NDArray[Any], positions: Sequence[int], lengths: Sequence[int]
+) -> npt.NDArray[Any] | None:
+    """Return the rows of values that one request fills, or None.
+
+    The rows form a block when entry k of positions is the first position plus
+    k and each row holds every entry of the stack.
+    """
+    first = positions[0]
+    if positions != list(range(first, first + len(positions))) or any(
+        lengths[position] != values.shape[1] for position in positions
+    ):
+        return None
+    return values[first : first + len(positions)]
+
+
 def stack_channels(
     channels: Sequence[ContinuousChannel],
     start_us: int | None,
@@ -382,10 +398,14 @@ def stack_channels(
     fill = 0 if chosen == COUNT_KEY else np.nan
     values = np.empty((len(plans), stop - first), dtype)
     outs: list[dict[int, npt.NDArray[Any]]] = [{} for _ in requests]
+    positions: list[list[int]] = [
+        [0] * (high - low) for _, _, _, low, high in requests
+    ]
     for position, length in enumerate(rows):
         values[position, length:] = fill
         index, offset = sources[position]
         outs[index][offset] = values[position, :length]
+        positions[index][offset] = position
     reads = [
         BlockRead(
             array,
@@ -395,6 +415,7 @@ def stack_channels(
             high,
             [outs[index][offset] for offset in range(high - low)],
             column,
+            _rows_block(values, positions[index], rows),
         )
         for index, (array, begin, end, low, high) in enumerate(requests)
     ]

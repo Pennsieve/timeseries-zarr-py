@@ -4054,6 +4054,52 @@ def test_read_into_fills_a_strided_out(tmp_path):
     assert_same(wide, zarr_block(array, 0, CHANNEL_ROWS, 1, 4))
 
 
+def test_read_into_decodes_aligned_chunks_of_one_channel_without_scratch(
+    tmp_path, monkeypatch
+):
+    compressor = CHANNEL_CODECS[0].values[0]
+    array = channel_zarr_array(
+        tmp_path,
+        (CHANNELS,),
+        (CHUNK_ROWS, 1),
+        (SHARD_ROWS, 1),
+        compressor,
+        "lexicographic",
+    )
+
+    def forbidden(*_):
+        raise AssertionError("a whole chunk went through scratch memory")
+
+    monkeypatch.setattr(zarr_io, "_scratch", forbidden)
+    rows = 2 * SHARD_ROWS
+    block = np.zeros((CHANNELS, rows), array.dtype)
+    read = BlockRead(array, 0, rows, 0, CHANNELS, list(block))
+    read_into([read])
+    assert_same(block.T, zarr_block(array, 0, rows, 0, CHANNELS))
+
+
+@pytest.mark.parametrize("workers", READ_WORKER_COUNTS)
+def test_read_into_fills_a_rows_block_with_one_copy_per_wide_chunk(
+    tmp_path, workers
+):
+    compressor = CHANNEL_CODECS[0].values[0]
+    array = channel_zarr_array(
+        tmp_path,
+        (6,),
+        (CHUNK_ROWS, 2),
+        (SHARD_ROWS, 6),
+        compressor,
+        "lexicographic",
+    )
+    rows = 2 * SHARD_ROWS
+    block = np.full((6, rows), np.nan, array.dtype)
+    separate = [np.full(rows, np.nan, array.dtype) for _ in range(6)]
+    read = BlockRead(array, 0, rows, 0, 6, separate, None, block)
+    read_into([read], workers)
+    assert_same(block.T, zarr_block(array, 0, rows, 0, 6))
+    assert all(np.isnan(out).all() for out in separate)
+
+
 def test_read_into_fills_the_chunks_of_an_absent_shard(group_store):
     store, array = group_store
     path = store._store.root / "raw" / "c" / "1" / "2"
