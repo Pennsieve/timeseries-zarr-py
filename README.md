@@ -1,13 +1,12 @@
 # timeseries-zarr-py
 
-Python library that reads and writes Zarr bundles of neurophysiology time series.
-
-It serves as a reference writer and reader implementation for the
-[TS-Zarr specification](https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/spec.md).
+Python library that reads and writes Zarr bundles of neurophysiology time
+series. It is a reference writer and reader for the
+[TS-Zarr specification][spec].
 
 ## Installation
 
-Requires Python 3.12 or later. The runtime dependencies are `zarr>=3.2.1` and `numpy`.
+Requires Python 3.12 or later, `zarr>=3.2.1`, and `numpy`.
 
 ```bash
 pip install timeseries-zarr
@@ -17,19 +16,15 @@ pip install timeseries-zarr
 
 ### Writing
 
-`write_bundle` reads channel sources, computes per-bin statistics up to the specified
-maximum number of levels of time resolution, and writes the bundle to disk. Each level
-holds the minimum, maximum, and count of the finite samples in each bin, and optionally
-their mean and variance.
+`write_bundle` reads channel sources, computes per-bin statistics for a ladder
+of levels of time resolution, and writes the bundle to disk.
 
-Each source implements `ContinuousChannelSource` or `EventChannelSource`, which
-[`timeseries_zarr.protocols`](https://github.com/Pennsieve/timeseries-zarr-py/blob/main/timeseries_zarr/protocols.py)
-defines. A source that decodes every channel from one stream, such as an EDF file,
-implements
-[`MultiChannelSource`](https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/writing.md#multi-channel-sources)
-in place of `ContinuousChannelSource` and yields one window of every channel at a time.
+A source implements `ContinuousChannelSource` or `EventChannelSource`, which
+[`timeseries_zarr.protocols`][protocols] defines. A source that decodes every
+channel from one stream, such as an EDF file, implements
+[`MultiChannelSource`][multi] instead and yields one window of every channel.
 
-This example writes a single channel holding a minute of a 10 Hz sine sampled at 1000 Hz:
+This example writes a minute of a 10 Hz sine sampled at 1000 Hz:
 
 ```python
 from pathlib import Path
@@ -48,9 +43,6 @@ class SineSource:
         t = np.arange(60_000) / 1000.0
         self._samples = (100.0 * np.sin(2 * np.pi * 10 * t)).astype(np.float32)
 
-    def provenance(self):
-        return {"software": "sine-example 1.0"}
-
     def rate_hz(self):
         return 1000.0
 
@@ -65,39 +57,27 @@ class SineSource:
 
 
 write_bundle(
-    [SineSource()],
-    [],
-    output_path=Path("sine.zarr"),
-    opts=WriteOpts(),
+    [SineSource()], [], output_path=Path("sine.zarr"), opts=WriteOpts()
 )
 ```
 
-Sources must provide times in microseconds since the Unix epoch. The writer stores
-each time as an offset from the reference time, the earlier of the session start you
-declare and the first sample. A channel or event before it has a negative time.
+Sources give times in microseconds since the Unix epoch. The writer stores each
+time as an offset from the reference time, the earlier of the session start you
+declare and the first sample, so a time before it is negative. A unit of `V`,
+`mV`, `uV`, or `nV` is stored as microvolts under the unit `uV`.
 
-A channel whose source declares its unit as `V`, `mV`, `uV`, or `nV` is stored in
-microvolts under the unit `uV`. The writer scales `raw` of a continuous channel and
-`waveform_mean` of an event channel. Any other unit is stored as given.
+Consecutive channels of one `MultiChannelSource` that share a rate, first
+sample time, length, and runs form a continuous group. A group stores its
+samples in one `raw` array of shape `(samples, channels)`. Every array is
+compressed with blosc, using the Zstandard codec, bit shuffle, and level 3,
+unless `WriteOpts(compressor=...)` names another codec.
+`WriteOpts(layout="time")` puts 8 channels in each chunk and every channel of a
+group in each shard, which suits reads of many channels over one window. The
+default, `layout="channel"`, suits long reads of single channels.
 
-A recording that pauses and resumes is a list of runs, which a source states with
-`runs()`. The bundle stores a pause as NaN samples on the sample grid and keeps the exact
-time that each run resumes in a `runs` array.
-[Pauses and runs](https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/writing.md#pauses-and-runs)
-shows an example.
-
-Passing a `RecordingMeta` as `recording` adds a `recording.json`. It holds
-`reference_time` as a datetime and the subject, session, and source details
-you give. `session_start_time` is the acquisition time, written as
-`session.start_time`; it places no data. Pass `reference_time` to keep a bundle's own
-t = 0 when you write it again. Both must be timezone-aware `datetime` values whose UTC offset is a whole number of minutes. Set
-`wall_clock=False` when your times do not count from the Unix epoch, and leave
-`reference_time` unset; `recording.json` then holds no `reference_time`. The
-[recording metadata](https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/spec.md#66-recording-metadata)
-section of the specification lists what the file can hold.
-
-[Write options](https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/writing.md#write-options)
-lists the `WriteOpts` fields and their defaults.
+[Write options][options], [pauses and runs][runs], and
+[recording metadata][recording] cover the rest of what a source and a
+`WriteOpts` can state.
 
 ### Reading
 
@@ -114,53 +94,51 @@ with open_bundle("sine.zarr") as bundle:
     print(level, len(bins), bins.min[:3], bins.max[:3])
 ```
 
-The `start_us` and `end_us` arguments of `read` and `level_for` are integer
-microseconds from the reference time.
+The `start_us` and `end_us` arguments are integer microseconds from the
+reference time. `channel.raw[1000:2000]` returns the samples of one channel
+from the `raw` array of its group. `open_bundle` raises `ValueError` for a
+bundle from before continuous groups, which has a one-axis `raw`. Write such a
+bundle again from its source.
 
-`to_dataframe` and `to_series` requires the `pandas` extra, `to_xarray` requires the `xarray`
-extra, and a remote URL requires the `remote` extra.
-
-[Reading bundles](https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/reading.md)
-covers windows, levels, event channels, stacking, remote stores, and rewriting a bundle.
+[Reading bundles][reading] covers windows, levels, groups, event channels,
+stacking, remote stores, and rewriting. The `pandas`, `xarray`, and `remote`
+extras add dataframe, xarray, and remote URL support.
 
 ### Validating
 
-`validate_bundle` checks a bundle against the specification and returns one `Finding`
-for each violation. Pass `full=True` to also recompute the statistics from the samples.
-The same check runs from the command line, which prints one finding per line and exits
-with status 1 when it finds any.
+`validate_bundle` returns one `Finding` for each violation of the
+specification, and `full=True` also recomputes the statistics from the samples.
+The command line exits with status 1 when it finds any:
 
 ```bash
 python -m timeseries_zarr.validate sine.zarr --full
 ```
 
-`conformance/manifest.json` lists the values a reader can assert and the findings a
-validator reports for a set of small test bundles. `make fixtures` writes the bundles
-into `conformance/`, where git ignores them.
-
 ## Development
 
-```bash
-make venv        # create the virtualenv and install the package with its extras
-source venv/bin/activate
-
-make test        # pytest
-make typecheck   # mypy --strict
-make lint        # ruff check --fix + ruff format (rewrites files)
-make check       # ruff check + format check + mypy + pytest
-make pre-commit  # install the git pre-commit hook
-```
-
-[Releasing](https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/releasing.md)
-describes how to publish a release.
+`make venv` creates the virtualenv, and `make check` runs ruff, mypy, and
+pytest. `conformance/manifest.json` lists the values a reader can assert and
+the findings a validator reports for small test bundles in both layouts, which
+`make fixtures` writes. [Releasing][releasing] describes how to publish.
 
 ## Related projects
 
-- [timeseries-zarr-nwb](https://github.com/Pennsieve/timeseries-zarr-nwb) uses this
-  library to convert NWB recordings to TS-Zarr bundles.
-- [`@pennsieve/timeseries-zarr-reader`](https://github.com/Pennsieve/timeseries-zarr-reader)
-  is a TypeScript implementation of a TS-Zarr bundle reader.
+[timeseries-zarr-nwb][nwb] converts NWB recordings to TS-Zarr bundles with this
+library. [`@pennsieve/timeseries-zarr-reader`][ts-reader] is a TypeScript
+reader for TS-Zarr bundles.
 
 ## License
 
-Apache-2.0. See [LICENSE](https://github.com/Pennsieve/timeseries-zarr-py/blob/main/LICENSE).
+Apache-2.0. See [LICENSE][license].
+
+[spec]: https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/spec.md
+[protocols]: https://github.com/Pennsieve/timeseries-zarr-py/blob/main/timeseries_zarr/protocols.py
+[multi]: https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/writing.md#multi-channel-sources
+[options]: https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/writing.md#write-options
+[runs]: https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/writing.md#pauses-and-runs
+[recording]: https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/writing.md#recording-metadata
+[reading]: https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/reading.md
+[releasing]: https://github.com/Pennsieve/timeseries-zarr-py/blob/main/docs/releasing.md
+[nwb]: https://github.com/Pennsieve/timeseries-zarr-nwb
+[ts-reader]: https://github.com/Pennsieve/timeseries-zarr-reader
+[license]: https://github.com/Pennsieve/timeseries-zarr-py/blob/main/LICENSE

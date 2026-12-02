@@ -247,6 +247,22 @@ and a multiple of at least 2 of the `period_us` of the level below it. Its `offs
 is a multiple of its `period_us`. A count level counts an interval in the bin of its
 start only. The `count` array of a count level names its axes `time` and `label`.
 
+## Recording metadata
+
+A `RecordingMeta` passed to `write_bundle` as `recording` adds a
+`recording.json` to the bundle. The file holds the `reference_time` as a
+datetime, and the `subject`, `session`, and `source` details that you give.
+`session_start_time` is the acquisition time. The writer stores it as
+`session.start_time`, and it places no data. Pass `reference_time` to keep the t
+= 0 of an existing bundle when you write it again.
+
+`session_start_time` and `reference_time` must be timezone-aware `datetime`
+values whose UTC offset is a whole number of minutes. Set `wall_clock=False`
+when your times do not count from the Unix epoch, and leave `reference_time`
+unset. `recording.json` then holds no `reference_time`. The [recording
+metadata](./spec.md#66-recording-metadata) section of the specification lists
+what the file can hold.
+
 ## Pauses and runs
 
 A recording that pauses and resumes is a list of runs. A run is a span of samples one
