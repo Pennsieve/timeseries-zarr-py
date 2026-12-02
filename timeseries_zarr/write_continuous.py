@@ -16,7 +16,7 @@ writes every channel of a multi-channel source in one sweep over its windows.
 """
 
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from typing import NamedTuple, cast
@@ -67,14 +67,17 @@ from timeseries_zarr.shards import (
     AppendBudget,
     ArrayWriter,
     ChunkCodec,
-    ShardLayout,
+    ColumnWriter,
+    RowWriter,
+    TimeSlotWriter,
 )
 from timeseries_zarr.sizing import (
+    LevelSizing,
     channel_sizing,
     chunk_and_shard,
-    level_sizing,
+    group_level_sizing,
+    group_raw_sizing,
     member_sizing,
-    raw_sizing,
 )
 from timeseries_zarr.streaming import iter_raw_blocks, scale_block
 from timeseries_zarr.types import (
@@ -92,6 +95,7 @@ from timeseries_zarr.zarr_io import (
     create_nodes,
     group_metadata,
     shard_layout,
+    time_shard_layout,
     write_region,
 )
 
@@ -240,7 +244,7 @@ def create_raw(
 def _level_metadata(
     plan: LevelPlan,
     num_channels: int,
-    sizing: ChunkShard,
+    sizing: LevelSizing,
     codec: ChunkCodec,
     write_var: bool,
     prefix: str = "",
@@ -250,7 +254,6 @@ def _level_metadata(
     Each key is the path of the node below the parent group, with prefix
     before the level name.
     """
-    member_rows = channel_sizing(member_sizing(sizing))
     base = f"{prefix}{plan.name}"
     bins_shape = group_shape(plan.bins, num_channels)
     time_and_channel = (TIME_DIMENSION, CHANNEL_DIMENSION)
@@ -278,19 +281,19 @@ def _level_metadata(
             MINMAX_KEY,
             np.float32,
             group_shape(plan.bins, num_channels, ENVELOPE_PAIR_SIZE),
-            sizing,
+            sizing.minmax,
             (TIME_DIMENSION, CHANNEL_DIMENSION, None),
         ),
         f"{base}/{MEAN_KEY}": member(
-            MEAN_KEY, np.float32, bins_shape, member_rows, time_and_channel
+            MEAN_KEY, np.float32, bins_shape, sizing.member, time_and_channel
         ),
         f"{base}/{COUNT_KEY}": member(
-            COUNT_KEY, np.uint32, bins_shape, member_rows, time_and_channel
+            COUNT_KEY, np.uint32, bins_shape, sizing.member, time_and_channel
         ),
     }
     if write_var:
         nodes[f"{base}/{VAR_KEY}"] = member(
-            VAR_KEY, np.float32, bins_shape, member_rows, time_and_channel
+            VAR_KEY, np.float32, bins_shape, sizing.member, time_and_channel
         )
     return nodes
 
@@ -348,8 +351,9 @@ def create_level(
     """
     if plan.level < 1:
         raise ValueError("levels are numbered from 1; raw is not a level")
+    sizings = LevelSizing(sizing, channel_sizing(member_sizing(sizing)))
     handles = create_nodes(
-        parent, _level_metadata(plan, num_channels, sizing, codec, write_var)
+        parent, _level_metadata(plan, num_channels, sizings, codec, write_var)
     )
     return _level_members(handles, plan, write_var)
 
@@ -357,21 +361,12 @@ def create_level(
 class _LevelWriters:
     """The member writers of one level."""
 
-    def __init__(
-        self,
-        layouts: LevelMembers[ShardLayout],
-        executor: Executor | None,
-        budget: AppendBudget,
-    ) -> None:
-        """Start a writer for each member that layouts holds."""
-        self._minmax = ArrayWriter(layouts.minmax, executor, budget)
-        self._mean = ArrayWriter(layouts.mean, executor, budget)
-        self._var = (
-            None
-            if layouts.var is None
-            else ArrayWriter(layouts.var, executor, budget)
-        )
-        self._count = ArrayWriter(layouts.count, executor, budget)
+    def __init__(self, writers: LevelMembers[RowWriter]) -> None:
+        """Hold the writer of each member that writers names."""
+        self._minmax = writers.minmax
+        self._mean = writers.mean
+        self._var = writers.var
+        self._count = writers.count
 
     def push(self, chunk: LevelChunk) -> None:
         """Write the rows of chunk to each member."""
@@ -395,11 +390,9 @@ class ChannelWriter:
 
     Each push scales the block to the stored unit, appends it to raw, folds it
     into every level, and appends each chunk the folder emits to its member
-    array. The writer holds one partial chunk of each array and the pending
-    rows of each level, and up to CHANNEL_APPEND_BYTES of encoded chunks that
-    wait to be written. Its memory does not grow with the length of the
-    channel. Every shard is written once, as it fills. The bytes written do not
-    depend on the executor.
+    array. The writer holds the pending rows of each level and whatever its
+    row writers hold. Its memory does not grow with the length of the channel.
+    Every shard is written once, as it fills.
 
     A pause between runs is NaN samples on the grid. The writer pushes them
     before the first sample of the next run, in pieces of at most one raw
@@ -410,12 +403,12 @@ class ChannelWriter:
         self,
         index: int,
         channel: ContinuousChannelMetadata,
-        raw: ShardLayout,
-        levels: Sequence[LevelMembers[ShardLayout]],
+        raw: RowWriter,
+        levels: Sequence[LevelMembers[RowWriter]],
         factor: float,
         inner_len: int,
         factors: Sequence[int],
-        executor: Executor | None = None,
+        gap_rows: int,
         placement: Placement | None = None,
     ) -> None:
         """Start a channel.
@@ -423,16 +416,16 @@ class ChannelWriter:
         Args:
             index: The channel index.
             channel: The channel metadata.
-            raw: The layout of the raw array.
-            levels: The layout of each level's members, in level order.
+            raw: Writes the rows of the raw column.
+            levels: Writes the rows of each level's member columns, in level
+                order.
             factor: The multiplier applied to every sample.
             inner_len: The rows of one chunk of a level.
             factors: One ratio for each level. The first is the samples per
                 bin of level 1, and each later one is the ratio of a level
                 to the level below.
-            executor: Encodes the chunks of a large push in groups. A worker
-                of the executor may call push while another worker is idle.
-                Chunks encode in the calling thread when None.
+            gap_rows: The most NaN rows of a pause that the writer pushes at
+                once.
             placement: The runs of the channel on its grid. None means one run
                 of num_samples samples.
         """
@@ -441,7 +434,7 @@ class ChannelWriter:
         self._factor = factor
         self._num_samples = channel.num_samples()
         self._received = 0
-        self._gap_rows = raw.chunk_rows * raw.chunks_per_shard
+        self._gap_rows = gap_rows
         if placement is None:
             lengths = [self._num_samples]
             gaps = [0]
@@ -458,8 +451,7 @@ class ChannelWriter:
         for length in lengths:
             self._run_starts.append(self._run_starts[-1] + length)
         self._run_gaps = gaps
-        budget = AppendBudget(CHANNEL_APPEND_BYTES)
-        self._raw = ArrayWriter(raw, executor, budget)
+        self._raw = raw
         self._folder = (
             LevelFolder(
                 len(levels),
@@ -470,9 +462,7 @@ class ChannelWriter:
             if levels
             else None
         )
-        self._levels = [
-            _LevelWriters(layouts, executor, budget) for layouts in levels
-        ]
+        self._levels = [_LevelWriters(writers) for writers in levels]
 
     @property
     def label(self) -> str:
@@ -615,12 +605,8 @@ def _add_group_nodes(
     nodes[f"{name}/{RAW_KEY}"] = _raw_metadata(
         num_samples,
         len(channels),
-        channel_sizing(
-            raw_sizing(
-                num_samples,
-                opts.raw_rows(channels[0].rate_hz()),
-                opts.target_shard_bytes,
-            )
+        group_raw_sizing(
+            opts, num_samples, len(channels), channels[0].rate_hz()
         ),
         opts.chunk_codec,
     )
@@ -640,11 +626,7 @@ def _add_group_nodes(
             _level_metadata(
                 plan,
                 len(channels),
-                channel_sizing(
-                    level_sizing(
-                        plan.bins, opts.inner_rows, opts.target_shard_bytes
-                    )
-                ),
+                group_level_sizing(opts, plan.bins, len(channels)),
                 opts.chunk_codec,
                 opts.write_var,
                 prefix=f"{name}/",
@@ -683,6 +665,61 @@ def _write_runs(
         write_region(runs, start, placement.table[start : start + block_rows])
 
 
+class _GroupSlots(NamedTuple):
+    """The slot writers that the channels of a group share in the time layout.
+
+    Attributes:
+        raw: The writer of the raw array.
+        levels: The writers of the members of each level, in level order.
+        gap_rows: The rows of one shard of raw.
+    """
+
+    raw: TimeSlotWriter
+    levels: list[LevelMembers[TimeSlotWriter]]
+    gap_rows: int
+
+    def finish(self) -> None:
+        """Pad and write the last slot of every array, then close its shard."""
+        self.raw.finish()
+        for members in self.levels:
+            _map_members(members, TimeSlotWriter.finish)
+
+
+def _map_members[T, U](
+    members: LevelMembers[T], convert: Callable[[T], U]
+) -> LevelMembers[U]:
+    """Return members with convert applied to each member that is set."""
+    return LevelMembers(
+        minmax=convert(members.minmax),
+        mean=convert(members.mean),
+        var=None if members.var is None else convert(members.var),
+        count=convert(members.count),
+    )
+
+
+def _open_slots(
+    handles: dict[str, ZarrGroup | ZarrArray],
+    first_index: int,
+    plans: Sequence[LevelPlan],
+    opts: WriteOpts,
+) -> _GroupSlots | None:
+    """Return the slot writers of a group, or None in the channel layout."""
+    if opts.layout != "time":
+        return None
+    base = f"{first_index}/"
+    raw = time_shard_layout(cast("ZarrArray", handles[f"{base}{RAW_KEY}"]))
+    levels = [
+        _map_members(
+            _level_members(handles, plan, opts.write_var, base),
+            lambda array: TimeSlotWriter(time_shard_layout(array)),
+        )
+        for plan in plans
+    ]
+    return _GroupSlots(
+        TimeSlotWriter(raw), levels, raw.chunk_rows * raw.slots_per_shard
+    )
+
+
 def _channel_writer(
     handles: dict[str, ZarrGroup | ZarrArray],
     first_index: int,
@@ -693,38 +730,54 @@ def _channel_writer(
     factor: float,
     opts: WriteOpts,
     executor: Executor | None,
+    slots: _GroupSlots | None = None,
 ) -> ChannelWriter:
     """Return the writer of a channel whose group nodes handles holds.
 
     The channel writes column index - first_index of every array of the group
-    named str(first_index).
+    named str(first_index). In the channel layout it writes the shards of its
+    column. In the time layout it pushes its rows to slots, which the channels
+    of the group share.
     """
     base = f"{first_index}/"
     column = index - first_index
-    levels = []
-    for plan in plans:
-        members = _level_members(handles, plan, opts.write_var, base)
-        levels.append(
-            LevelMembers(
-                minmax=shard_layout(members.minmax, column),
-                mean=shard_layout(members.mean, column),
-                var=(
-                    None
-                    if members.var is None
-                    else shard_layout(members.var, column)
-                ),
-                count=shard_layout(members.count, column),
-            )
+    level_arrays = [
+        _level_members(handles, plan, opts.write_var, base) for plan in plans
+    ]
+    raw: RowWriter
+    levels: list[LevelMembers[RowWriter]]
+    if slots is None:
+        budget = AppendBudget(CHANNEL_APPEND_BYTES)
+        raw_layout = shard_layout(
+            cast("ZarrArray", handles[f"{base}{RAW_KEY}"]), column
         )
+        gap_rows = raw_layout.chunk_rows * raw_layout.chunks_per_shard
+        raw = ArrayWriter(raw_layout, executor, budget)
+        levels = [
+            _map_members(
+                members,
+                lambda array: ArrayWriter(
+                    shard_layout(array, column), executor, budget
+                ),
+            )
+            for members in level_arrays
+        ]
+    else:
+        gap_rows = slots.gap_rows
+        raw = ColumnWriter(slots.raw, column)
+        levels = [
+            _map_members(members, lambda writer: ColumnWriter(writer, column))
+            for members in slots.levels
+        ]
     return ChannelWriter(
         index,
         channel,
-        shard_layout(cast("ZarrArray", handles[f"{base}{RAW_KEY}"]), column),
+        raw,
         levels,
         factor,
         opts.inner_rows,
         level_factors(opts.continuous_factors, len(levels)),
-        executor,
+        gap_rows,
         placement,
     )
 
@@ -919,11 +972,10 @@ def write_continuous_channel(
     )
     handles = create_nodes(parent, nodes)
     _write_runs(handles, index, placement, opts)
-    block_samples = raw_sizing(
-        placement.num_samples,
-        opts.raw_rows(source.rate_hz()),
-        opts.target_shard_bytes,
+    block_samples = group_raw_sizing(
+        opts, placement.num_samples, 1, source.rate_hz()
     ).shard_shape[0]
+    slots = _open_slots(handles, index, plans, opts)
     workers = opts.worker_count
     with _pool(workers) as pool:
         writer = _channel_writer(
@@ -936,10 +988,13 @@ def write_continuous_channel(
             resolved.factor,
             opts,
             pool,
+            slots,
         )
         for block in iter_raw_blocks(source, block_samples):
             writer.push(block)
         writer.finish()
+        if slots is not None:
+            slots.finish()
 
 
 def write_continuous_channels(
@@ -959,17 +1014,19 @@ def write_continuous_channels(
     groups, the raw arrays, and the level groups and members of every group
     are created in one call, with the attributes and shapes that
     write_continuous_channel gives a group of one. One pass over the windows
-    of source writes the raw array and every level of every channel, and each
-    channel writes the shards of its own column. Consecutive
+    of source writes the raw array and every level of every channel. In the
+    channel layout each channel writes the shards of its own column. In the
+    time layout the channels of a group push their rows to one slot writer
+    for each array, which writes the shards. Consecutive
     windows are gathered into a batch of WINDOW_BATCH_ROWS rows of a channel
     or WINDOW_BATCH_BYTES, whichever comes first. Each batch dispatches one
     job per channel to opts.max_workers threads, and the next batch is read
     while the jobs run. A source must not overwrite the arrays of a window it
     has yielded. When there are fewer channels than threads,
     each job also encodes its chunks in groups on the idle threads. Memory
-    holds one partial chunk per array, the pending rows of each level, and two
-    batches. A source without channels writes nothing, and iter_windows is not
-    called.
+    holds one partial chunk per array and channel, the pending rows of each
+    level, and two batches. A source without channels writes nothing, and
+    iter_windows is not called.
 
     Args:
         parent: The group that receives the channel groups.
@@ -1011,6 +1068,12 @@ def write_continuous_channels(
     handles = create_nodes(parent, nodes)
     for group in groups:
         _write_runs(handles, group.first, group.placement, opts)
+    slots_by_group = {
+        group.first: _open_slots(
+            handles, group.first, plans_by_group[group.first], opts
+        )
+        for group in groups
+    }
     workers = opts.worker_count
     pool = ThreadPoolExecutor(workers, thread_name_prefix="timeseries-zarr")
     try:
@@ -1027,6 +1090,7 @@ def write_continuous_channels(
                 group.factors[column],
                 opts,
                 encoder,
+                slots_by_group[group.first],
             )
             for group in groups
             for column, channel in enumerate(group.channels)
@@ -1055,5 +1119,8 @@ def write_continuous_channels(
         if batch:
             _wait_for(_dispatch(pool, writers, batch))
         _wait_for([(writer, pool.submit(writer.finish)) for writer in writers])
+        for slots in slots_by_group.values():
+            if slots is not None:
+                slots.finish()
     finally:
         pool.shutdown(wait=True, cancel_futures=True)

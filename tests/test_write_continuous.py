@@ -32,7 +32,12 @@ from timeseries_zarr.write_continuous import (
     write_continuous_channel,
     write_continuous_channels,
 )
-from timeseries_zarr.zarr_io import create_nodes, open_group
+from timeseries_zarr.zarr_io import (
+    ChannelArray,
+    create_nodes,
+    open_group,
+    read_columns,
+)
 
 
 def _sizing():
@@ -2342,3 +2347,170 @@ def test_write_continuous_channels_group_bytes_ignore_the_worker_count(
         source = multi_channel_source(channels, window_rows)
         _write_many(tmp_path, source, opts, name=f"workers{workers}")
     assert _files(tmp_path / "workers1") == _files(tmp_path / "workers8")
+
+
+_TIME = dataclasses.replace(
+    _OPTS_ONE_PASS, layout="time", target_shard_bytes=4096
+)
+_CHANNEL = dataclasses.replace(_TIME, layout="channel")
+_ALL_MEMBERS = [RAW_KEY] + [
+    f"{level}/{member}"
+    for level in (1, 2, 3)
+    for member in (MINMAX_KEY, MEAN_KEY, VAR_KEY, COUNT_KEY)
+]
+
+
+def _write_both_layouts(tmp_path, channels, window_rows=13):
+    """Write channels in each layout and return the two group zero handles."""
+    groups = []
+    for opts in (_CHANNEL, _TIME):
+        source = ArrayMultiChannelSource(channels, window_rows)
+        root = _write_many(tmp_path, source, opts, name=opts.layout)
+        groups.append(root["0"])
+    return groups
+
+
+def test_time_layout_chunks_eight_channels_and_pads_the_shard(
+    tmp_path: Path, continuous_source: type[ArrayContinuousSource]
+) -> None:
+    channels = _grid_channels(continuous_source, 10)
+    root = _write_many(tmp_path, ArrayMultiChannelSource(channels), _TIME)
+    group = root["0"]
+    assert group[RAW_KEY].shape == (_GROUP_LENGTH, 10)
+    assert group[RAW_KEY].chunks == (8, 8)
+    assert group[RAW_KEY].shards == (8 * 8, 16)
+    minmax = group["1"][MINMAX_KEY]
+    assert minmax.chunks == (8, 8, 2)
+    assert minmax.shards[1:] == (16, 2)
+    assert group["1"][COUNT_KEY].chunks == (8, 8)
+
+
+@pytest.mark.parametrize("window_rows", [1, 13, 1000])
+def test_time_layout_reads_equal_to_the_channel_layout(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    window_rows: int,
+) -> None:
+    channels = _grid_channels(continuous_source, 10)
+    channel, time = _write_both_layouts(tmp_path, channels, window_rows)
+    for key in _ALL_MEMBERS:
+        expected = channel[key][:]
+        assert expected.shape[1] == 10
+        assert np.array_equal(time[key][:], expected, equal_nan=True), key
+
+
+def test_time_layout_reads_equal_through_the_library_reader(
+    tmp_path: Path, continuous_source: type[ArrayContinuousSource]
+) -> None:
+    channels = _grid_channels(continuous_source, 10)
+    channel, time = _write_both_layouts(tmp_path, channels)
+    for key in _ALL_MEMBERS:
+        rows = channel[key].shape[0]
+        expected = read_columns(channel[key], 0, rows, 0, 10)
+        assert np.array_equal(
+            read_columns(time[key], 0, rows, 0, 10), expected, equal_nan=True
+        ), key
+        assert np.array_equal(
+            read_columns(time[key], 0, rows, 3, 5),
+            expected[:, 3:5],
+            equal_nan=True,
+        ), key
+        assert np.array_equal(
+            ChannelArray(time[key], 9)[:], expected[:, 9], equal_nan=True
+        ), key
+
+
+def test_time_layout_takes_channels_per_chunk(
+    tmp_path: Path, continuous_source: type[ArrayContinuousSource]
+) -> None:
+    channels = _grid_channels(continuous_source, 10)
+    opts = dataclasses.replace(_TIME, channels_per_chunk=4)
+    root = _write_many(tmp_path, ArrayMultiChannelSource(channels), opts)
+    raw = root["0"][RAW_KEY]
+    assert raw.chunks == (8, 4)
+    assert raw.shards[1] == 12
+    for index, source in enumerate(channels):
+        assert np.array_equal(
+            _column(root, index),
+            source.read_samples(0, _GROUP_LENGTH),
+            equal_nan=True,
+        )
+
+
+def test_time_layout_writes_each_shard_file_once(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = _record_shard_files(monkeypatch)
+    channels = _grid_channels(continuous_source, 10)
+    _write_many(tmp_path, ArrayMultiChannelSource(channels, 5), _TIME)
+    _assert_each_shard_file_written_once(tmp_path / "bundle", closed)
+
+
+@pytest.mark.parametrize("window_rows", [7, 100])
+def test_time_layout_bytes_ignore_the_worker_count(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    window_rows: int,
+) -> None:
+    channels = _grid_channels(continuous_source, 10)
+    for workers in (1, 8):
+        opts = dataclasses.replace(_TIME, max_workers=workers)
+        source = ArrayMultiChannelSource(channels, window_rows)
+        _write_many(tmp_path, source, opts, name=f"workers{workers}")
+    assert _files(tmp_path / "workers1") == _files(tmp_path / "workers8")
+
+
+def test_time_layout_gives_each_group_its_own_shards(
+    tmp_path: Path, continuous_source: type[ArrayContinuousSource]
+) -> None:
+    channels = [
+        *_grid_channels(continuous_source, 3),
+        continuous_source(_series(500, seed=9), id="other", rate_hz=250.0),
+    ]
+    root = _write_many(tmp_path, ArrayMultiChannelSource(channels), _TIME)
+    assert sorted(root.group_keys()) == ["0", "3"]
+    assert root["0"][RAW_KEY].chunks == (8, 3)
+    assert root["3"][RAW_KEY].chunks == (8, 1)
+    assert np.array_equal(
+        _column(root, 3), _series(500, seed=9), equal_nan=True
+    )
+
+
+def test_time_layout_writes_the_pauses_between_runs(
+    tmp_path: Path, runs_source: Any
+) -> None:
+    channels = [
+        _two_runs(runs_source, seed=1, id="a"),
+        _two_runs(runs_source, seed=3, id="b"),
+    ]
+    root = _write_many(tmp_path, ArrayMultiChannelSource(channels), _TIME)
+    group = root["0"]
+    assert group["runs"][:, 2].tolist() == [0, _RUN_RESUME_US]
+    for column, seed in enumerate((1, 3)):
+        assert np.array_equal(
+            group[RAW_KEY][:, column], _two_run_grid(seed), equal_nan=True
+        )
+
+
+def test_time_layout_gives_one_channel_of_a_source_to_a_chunk(
+    tmp_path: Path, continuous_source: type[ArrayContinuousSource]
+) -> None:
+    samples = _series(500, seed=4)
+    group = _write(tmp_path, continuous_source(samples, rate_hz=100.0), _TIME)
+    assert group[RAW_KEY].chunks == (8, 1)
+    assert group[RAW_KEY].shards[1] == 1
+    assert np.array_equal(group[RAW_KEY][:, 0], samples, equal_nan=True)
+    for key in _ALL_MEMBERS[1:5]:
+        assert group[key].chunks[1] == 1
+
+
+def test_time_layout_sizes_the_raw_chunk_by_the_rate(
+    tmp_path: Path, continuous_source: type[ArrayContinuousSource]
+) -> None:
+    opts = dataclasses.replace(_TIME, inner_len=None, target_shard_bytes=2**20)
+    source = continuous_source(_series(1000), rate_hz=100.0)
+    group = _write(tmp_path, source, opts)
+    assert group[RAW_KEY].chunks == (200, 1)
+    assert group["1"][MINMAX_KEY].chunks[0] == 8192
