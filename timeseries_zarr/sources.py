@@ -6,7 +6,7 @@ stores.
 """
 
 import copy
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import get_args
 
 import numpy as np
@@ -16,11 +16,14 @@ from timeseries_zarr.columns import decode_channels_rows, decode_event_text
 from timeseries_zarr.constants import (
     CHANNELS_KEY,
     DURATIONS_KEY,
+    FLOAT32_BYTES,
     LABELS_KEY,
     MAX_LABELS,
     TEXT_KEY,
     WAVEFORM_MEAN_KEY,
+    WINDOW_BATCH_BYTES,
 )
+from timeseries_zarr.protocols import Window
 from timeseries_zarr.read_bundle import Bundle
 from timeseries_zarr.read_continuous import ContinuousChannel
 from timeseries_zarr.read_event import EventChannel, Snippets
@@ -32,7 +35,12 @@ from timeseries_zarr.windows import (
     check_not_string,
     integer_argument,
 )
-from timeseries_zarr.zarr_io import ZarrArray, read_rows
+from timeseries_zarr.zarr_io import (
+    ZarrArray,
+    fetch_rows,
+    read_columns,
+    read_rows,
+)
 
 _EVENT_COLUMNS: tuple[EventColumn, ...] = get_args(EventColumn.__value__)
 """Every optional column of an event source, in EventColumn order."""
@@ -196,6 +204,118 @@ class BundleContinuousSource:
         if not pieces:
             return np.empty(0, dtype=np.float32)
         return np.concatenate(pieces)
+
+
+def _column_runs(columns: Sequence[int]) -> list[tuple[int, int]]:
+    """Return the first and stop of each run of consecutive columns."""
+    runs: list[tuple[int, int]] = []
+    for column in columns:
+        if runs and runs[-1][1] == column:
+            runs[-1] = (runs[-1][0], column + 1)
+        else:
+            runs.append((column, column + 1))
+    return runs
+
+
+def _block_rows(array: ZarrArray, columns: int) -> int:
+    """Return the rows of one window of columns channels of array.
+
+    A window holds at most one shard of rows and WINDOW_BATCH_BYTES of
+    float32 samples. Its rows are a whole number of chunks.
+    """
+    chunk_rows = array.chunks[0]
+    shard_rows = (array.shards or array.chunks)[0]
+    rows = min(shard_rows, WINDOW_BATCH_BYTES // (columns * FLOAT32_BYTES))
+    return max(chunk_rows, rows - rows % chunk_rows)
+
+
+class BundleGroupSource:
+    """The kept channels of a continuous group of an open bundle as one source.
+
+    The channels share the rate, the first sample time, and the runs of their
+    group. A window is the recorded samples of every channel over the same
+    span of rows, as an array of (rows, channels). A group with a runs array
+    delivers only its recorded samples, so the NaN samples of each pause are
+    not source samples.
+    """
+
+    __slots__ = ("_channels", "_sources")
+
+    def __init__(
+        self, channels: Sequence[ContinuousChannel], *, epoch_us: int
+    ) -> None:
+        """Wrap channels with their reference time.
+
+        Args:
+            channels: The channels to read, in column order. They belong to
+                one group.
+            epoch_us: Reference time in microseconds since the Unix epoch.
+
+        Raises:
+            TypeError: If epoch_us is not an integer.
+            ValueError: If channels is empty, or if the channels do not lie in
+                increasing columns of one group.
+        """
+        if not channels:
+            raise ValueError("a group source needs at least one channel")
+        group = channels[0].group
+        columns = [channel.column for channel in channels]
+        if any(channel.group != group for channel in channels) or any(
+            later <= earlier
+            for earlier, later in zip(columns, columns[1:], strict=False)
+        ):
+            raise ValueError(
+                "the channels of a group source must lie in increasing "
+                f"columns of one group, got groups "
+                f"{[channel.group for channel in channels]} and columns "
+                f"{columns}"
+            )
+        self._channels = list(channels)
+        self._sources = [
+            BundleContinuousSource(channel, epoch_us=epoch_us)
+            for channel in channels
+        ]
+
+    def channels(self) -> list[BundleContinuousSource]:
+        """Return the channels in channel order."""
+        return self._sources
+
+    def iter_windows(self) -> Iterator[Window]:
+        """Yield the recorded samples of every channel, one window at a time.
+
+        Each window is a float32 array of (rows, channels) that one read of
+        the group fills. The windows cover each run in turn, or the whole
+        array for a group without a runs array.
+        """
+        first = self._channels[0]
+        array = first.raw.array
+        columns = _column_runs([channel.column for channel in self._channels])
+        rows = _block_rows(array, len(self._channels))
+        table = first.runs
+        spans = (
+            [(0, first.num_samples)]
+            if table is None
+            else [
+                (int(grid), int(grid) + int(count))
+                for grid, count, _ in table.tolist()
+            ]
+        )
+        for first_row, stop_row in spans:
+            for start in range(first_row, stop_row, rows):
+                stop = min(start + rows, stop_row)
+                requests = [
+                    (array, start, stop, low, high) for low, high in columns
+                ]
+                parts = [
+                    read_columns(array, start, stop, low, high, fetch)
+                    for (low, high), fetch in zip(
+                        columns, fetch_rows(requests), strict=True
+                    )
+                ]
+                yield np.asarray(
+                    parts[0] if len(parts) == 1 else np.concatenate(parts, 1),
+                    dtype=np.float32,
+                )
 
 
 class BundleEventSource:
@@ -551,8 +671,14 @@ def bundle_sources(
     *,
     epoch_us: int | None = None,
     drop_columns: Iterable[str] = frozenset(),
-) -> tuple[list[BundleContinuousSource], list[BundleEventSource]]:
+) -> tuple[
+    list[BundleContinuousSource | BundleGroupSource], list[BundleEventSource]
+]:
     """Return writer sources for channels of bundle, each list in index order.
+
+    The kept channels of one continuous group make one BundleGroupSource when
+    there are two or more, and a lone kept channel is a BundleContinuousSource.
+    A group source stands at the index of its first kept channel.
 
     Each event source maps the index of every kept channel to its id. An index
     whose channel has no id maps to the index as a decimal string. An event that
@@ -596,13 +722,23 @@ def bundle_sources(
         else integer_argument(epoch_us, "epoch_us")
     )
     ids = channel_ids(bundle, chosen)
-    continuous: list[BundleContinuousSource] = []
+    members: dict[int, list[ContinuousChannel]] = {}
+    for index, channel in bundle.channels.items():
+        if index in chosen and isinstance(channel, ContinuousChannel):
+            members.setdefault(channel.group, []).append(channel)
+    continuous: list[BundleContinuousSource | BundleGroupSource] = []
     events: list[BundleEventSource] = []
     for index, channel in bundle.channels.items():
         if index not in chosen:
             continue
         if isinstance(channel, ContinuousChannel):
-            continuous.append(BundleContinuousSource(channel, epoch_us=epoch))
+            kept = members[channel.group]
+            if len(kept) == 1:
+                continuous.append(
+                    BundleContinuousSource(channel, epoch_us=epoch)
+                )
+            elif channel is kept[0]:
+                continuous.append(BundleGroupSource(kept, epoch_us=epoch))
         else:
             events.append(
                 BundleEventSource(channel, ids, epoch_us=epoch, columns=wanted)

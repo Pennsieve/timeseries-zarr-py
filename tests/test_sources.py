@@ -9,11 +9,13 @@ import zarr
 from zarr.storage import MemoryStore
 
 from tests.conftest import (
+    FULL_GAP,
     ODD_CHANNEL_SETS,
     ODD_EVENT_SAMPLE,
     ODD_EVENTS,
     ODD_FULL_TEXT,
     ODD_FULL_TEXT_ROW,
+    ODD_INNER_ROWS,
     ODD_INTERVAL_DURATIONS,
     ODD_LABELS,
     ODD_OFFSET_US,
@@ -48,6 +50,7 @@ from timeseries_zarr.runs import Run
 from timeseries_zarr.sources import (
     BundleContinuousSource,
     BundleEventSource,
+    BundleGroupSource,
     bundle_epoch_us,
     bundle_sources,
     channel_ids,
@@ -1138,3 +1141,162 @@ def test_a_rewrite_of_a_group_bundle_keeps_the_channels(tmp_path):
         )
         assert rewritten.provenance == channel.provenance
         np.testing.assert_array_equal(rewritten.raw[:], samples[:, index])
+
+
+def _group_rewrite(tmp_path, **options):
+    """Write a group bundle, rewrite it, and return both open bundles."""
+    original = open_bundle(write_group_bundle(tmp_path / "group", **options))
+    return original, _rewrite(original, tmp_path / "copy")
+
+
+def test_bundle_sources_gives_a_group_of_kept_channels_one_group_source(
+    tmp_path,
+):
+    bundle = open_bundle(write_group_bundle(tmp_path / "group", second=2))
+    continuous, events = bundle_sources(bundle, [1, 2, 4, 5])
+    assert [type(source) for source in continuous] == [BundleGroupSource] * 2
+    assert [len(source.channels()) for source in continuous] == [2, 2]
+    assert events == []
+
+
+def test_bundle_sources_gives_a_lone_kept_channel_of_a_group_its_own_source(
+    tmp_path,
+):
+    bundle = open_bundle(write_group_bundle(tmp_path / "group"))
+    continuous, _ = bundle_sources(bundle, [1])
+    assert [type(source) for source in continuous] == [BundleContinuousSource]
+
+
+def test_bundle_sources_keeps_a_group_source_at_its_first_kept_channel(
+    tmp_path,
+):
+    bundle = open_bundle(
+        write_group_bundle(tmp_path / "group", second=2, old_form=True)
+    )
+    continuous, _ = bundle_sources(bundle, [1, 2, 4, 5, 6])
+    assert [type(source) for source in continuous] == [
+        BundleGroupSource,
+        BundleGroupSource,
+        BundleContinuousSource,
+    ]
+    assert [
+        [channel.id for channel in source.channels()]
+        for source in continuous[:2]
+    ] == [["1", "id2"], ["id0", "5"]]
+
+
+def test_a_group_source_delivers_one_window_array_per_read_of_the_group(
+    tmp_path,
+):
+    bundle = open_bundle(write_group_bundle(tmp_path / "group"))
+    (source,), _ = bundle_sources(bundle, [0, 1, 2], epoch_us=0)
+    windows = list(source.iter_windows())
+    assert all(window.dtype == np.float32 for window in windows)
+    assert all(window.shape[1] == 3 for window in windows)
+    np.testing.assert_array_equal(np.concatenate(windows), group_samples(3))
+
+
+def test_a_group_source_delivers_only_the_recorded_samples_of_each_run(
+    tmp_path,
+):
+    bundle = open_bundle(write_group_bundle(tmp_path / "group", with_runs=True))
+    (source,), _ = bundle_sources(bundle, epoch_us=0)
+    delivered = np.concatenate(list(source.iter_windows()))
+    samples = group_samples(3, with_runs=True)
+    first, last = FULL_GAP
+    assert delivered.shape == (samples.shape[0] - (last - first), 3)
+    np.testing.assert_array_equal(
+        delivered, np.delete(samples, np.s_[first:last], axis=0)
+    )
+    assert [channel.num_samples() for channel in source.channels()] == [
+        delivered.shape[0]
+    ] * 3
+
+
+def test_a_group_source_reads_columns_that_are_not_consecutive(tmp_path):
+    bundle = open_bundle(write_group_bundle(tmp_path / "group", channels=4))
+    (source,), _ = bundle_sources(bundle, [0, 2, 3], epoch_us=0)
+    delivered = np.concatenate(list(source.iter_windows()))
+    np.testing.assert_array_equal(delivered, group_samples(4)[:, [0, 2, 3]])
+
+
+def test_a_group_source_reads_windows_that_fit_the_batch_bytes(
+    tmp_path, monkeypatch
+):
+    bundle = open_bundle(write_group_bundle(tmp_path / "group"))
+    monkeypatch.setattr(
+        "timeseries_zarr.sources.WINDOW_BATCH_BYTES", 12 * ODD_INNER_ROWS
+    )
+    (source,), _ = bundle_sources(bundle, epoch_us=0)
+    windows = list(source.iter_windows())
+    assert [window.shape[0] for window in windows] == [
+        ODD_INNER_ROWS,
+        ODD_INNER_ROWS,
+        ODD_INNER_ROWS,
+        group_samples(3).shape[0] - 3 * ODD_INNER_ROWS,
+    ]
+
+
+def test_a_group_source_rejects_no_channels():
+    with pytest.raises(ValueError, match="at least one channel"):
+        BundleGroupSource([], epoch_us=0)
+
+
+def test_a_group_source_rejects_channels_of_two_groups(tmp_path):
+    bundle = open_bundle(write_group_bundle(tmp_path / "group", second=2))
+    channels = [bundle.continuous[0], bundle.continuous[4]]
+    with pytest.raises(ValueError, match="columns of one group"):
+        BundleGroupSource(channels, epoch_us=0)
+
+
+def test_a_group_source_rejects_columns_out_of_order(tmp_path):
+    bundle = open_bundle(write_group_bundle(tmp_path / "group"))
+    channels = [bundle.continuous[2], bundle.continuous[0]]
+    with pytest.raises(ValueError, match="columns of one group"):
+        BundleGroupSource(channels, epoch_us=0)
+
+
+def test_a_rewrite_of_a_group_bundle_keeps_one_group_of_the_same_columns(
+    tmp_path,
+):
+    original, copy = _group_rewrite(tmp_path)
+    assert sorted(copy.root.group_keys()) == sorted(original.root.group_keys())
+    assert copy.root["0"]["raw"].shape == original.root["0"]["raw"].shape
+    for index, channel in original.continuous.items():
+        rewritten = copy.continuous[index]
+        assert (rewritten.group, rewritten.column) == (0, index)
+        np.testing.assert_array_equal(rewritten.raw[:], channel.raw[:])
+
+
+def test_a_rewrite_of_a_group_bundle_keeps_its_runs_and_values(tmp_path):
+    original, copy = _group_rewrite(tmp_path, with_runs=True)
+    assert "runs" in list(copy.root["0"].array_keys())
+    np.testing.assert_array_equal(
+        copy.continuous[0].runs, original.continuous[0].runs
+    )
+    for index, channel in original.continuous.items():
+        np.testing.assert_array_equal(
+            copy.continuous[index].raw[:], channel.raw[:]
+        )
+    assert copy.continuous[0].offset_us == original.continuous[0].offset_us
+
+
+def test_a_rewrite_of_a_subset_of_a_group_stays_one_group(tmp_path):
+    original = open_bundle(write_group_bundle(tmp_path / "group", channels=4))
+    copy = _rewrite(original, tmp_path / "copy", indices=[0, 2, 3])
+    assert copy.root["0"]["raw"].shape[1] == 3
+    samples = group_samples(4)
+    for index, column in enumerate((0, 2, 3)):
+        assert copy.continuous[index].group == 0
+        np.testing.assert_array_equal(
+            copy.continuous[index].raw[:], samples[:, column]
+        )
+
+
+def test_a_rewrite_of_one_kept_channel_of_a_group_is_a_group_of_one(tmp_path):
+    original = open_bundle(write_group_bundle(tmp_path / "group"))
+    copy = _rewrite(original, tmp_path / "copy", indices=[1])
+    assert copy.root["0"]["raw"].shape[1] == 1
+    np.testing.assert_array_equal(
+        copy.continuous[0].raw[:], group_samples(3)[:, 1]
+    )
