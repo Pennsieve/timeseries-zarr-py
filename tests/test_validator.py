@@ -1475,3 +1475,20 @@ def test_full_validation_names_the_column_of_a_sample_between_runs(
     assert not [
         f for f in findings if f.path == "0/raw" and "column 0" in f.message
     ]
+
+
+def test_a_continuous_group_without_channels_is_a_6_3_finding(bundle):
+    edit(bundle, "0", tsz(channels=None))
+    assert_contains(
+        validate_bundle(bundle), "0", "6.3", "tsz.channels must be a non-empty"
+    )
+
+
+def test_a_group_in_the_rank_1_form_has_a_channels_finding_and_a_raw_finding(
+    bundle,
+):
+    edit(bundle, "0", tsz(channels=None, name="old", unit="uV"))
+    edit(bundle, "0/raw", top(shape=[1001]))
+    findings = validate_bundle(bundle)
+    assert_contains(findings, "0", "6.3", "tsz.channels must be a non-empty")
+    assert_contains(findings, "0/raw", "4.1", "shape")

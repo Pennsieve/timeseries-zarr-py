@@ -426,11 +426,8 @@ class _Validation:
                 f'tsz.kind must be "continuous" or "event", got {kind!r}',
             )
             return
-        if kind == "continuous" and "channels" in fields:
+        if kind == "continuous":
             self.check_continuous_group(path, fields)
-        elif kind == "continuous":
-            self.check_common_attributes(path, fields)
-            self.check_continuous(path, fields)
         else:
             self.check_common_attributes(path, fields)
             self.check_event(path, fields, channel_count)
@@ -523,17 +520,12 @@ class _Validation:
 
     # Continuous channels.
 
-    def check_continuous(self, path: str, fields: Mapping[str, Any]) -> None:
-        """Check a continuous channel group in the rank-1 form (section 4)."""
-        self.string_attribute(path, fields, "unit", required=True)
-        self.check_continuous_arrays(path, fields, ())
-
     def check_continuous_group(
         self, path: str, fields: Mapping[str, Any]
     ) -> None:
         """Check a continuous group of channels (sections 4 and 6.3)."""
         width = self.check_channel_objects(path, fields)
-        self.check_continuous_arrays(path, fields, (width,))
+        self.check_continuous_arrays(path, fields, width)
 
     def check_channel_objects(
         self, path: str, fields: Mapping[str, Any]
@@ -577,21 +569,20 @@ class _Validation:
         self,
         path: str,
         fields: Mapping[str, Any],
-        across: tuple[int | None, ...],
+        channels: int | None,
     ) -> None:
         """Check the rate, offset, raw, runs, and levels of a continuous group.
 
         Args:
             path: The path of the group.
             fields: The tsz object of the group.
-            across: The channel axis of raw and the level members, which is
-                empty for the rank-1 form and holds the number of channels, or
-                None when it is unknown, for a group of channels.
+            channels: The number of columns of raw and of each level member,
+                or None when tsz.channels is invalid.
         """
         rate = self.rate_attribute(path, fields)
         offset = self.offset_attribute(path, fields, "offset_us")
         raw = self.member(
-            path, RAW_KEY, _FLOAT32, (None, *across), "4.1", required=True
+            path, RAW_KEY, _FLOAT32, (None, channels), "4.1", required=True
         )
         samples = None if raw is None else raw.shape[0]
         if rate is not None and offset is not None and samples:
@@ -604,7 +595,7 @@ class _Validation:
                     "outside (-2^53, 2^53)",
                 )
         table = self.check_runs(path, rate, offset, samples)
-        levels = self.check_levels(path, rate, samples, across)
+        levels = self.check_levels(path, rate, samples, channels)
         if self.full and raw is not None and samples is not None:
             self.full_continuous(path, table, levels)
 
@@ -707,7 +698,7 @@ class _Validation:
         path: str,
         rate: float | None,
         samples: int | None,
-        across: tuple[int | None, ...] = (),
+        channels: int | None,
     ) -> list[LevelArrays]:
         """Check the level groups of a continuous channel (section 4.3).
 
@@ -715,7 +706,7 @@ class _Validation:
             path: The path of the channel group.
             rate: The sample rate, or None when it is invalid.
             samples: The number of samples, or None when raw is invalid.
-            across: The channel axis of the members, as in
+            channels: The number of columns of each member, as in
                 check_continuous_arrays.
 
         Returns:
@@ -749,10 +740,10 @@ class _Validation:
             width = self.check_level_attributes(level_path, rate, previous)
             previous = width
             if width is None or samples is None:
-                self.check_level_members(level_path, None, across)
+                self.check_level_members(level_path, None, channels)
                 continue
             members = self.check_level_members(
-                level_path, -(-samples // width), across
+                level_path, -(-samples // width), channels
             )
             if members is not None and self.full:
                 level = self.level_arrays(level_path, width, members)
@@ -815,14 +806,14 @@ class _Validation:
         self,
         path: str,
         bins: int | None,
-        across: tuple[int | None, ...] = (),
+        channels: int | None,
     ) -> dict[str, ArrayLayout] | None:
         """Check the members of a continuous level.
 
         Args:
             path: The path of the level group.
             bins: The number of rows of every member, or None when unknown.
-            across: The channel axis of the members, as in
+            channels: The number of columns of each member, as in
                 check_continuous_arrays.
 
         Returns:
@@ -833,7 +824,7 @@ class _Validation:
                 path,
                 MINMAX_KEY,
                 _FLOAT32,
-                (bins, *across, ENVELOPE_PAIR_SIZE),
+                (bins, channels, ENVELOPE_PAIR_SIZE),
                 "4.1",
                 required=True,
             ),
@@ -841,15 +832,15 @@ class _Validation:
                 path,
                 COUNT_KEY,
                 _UINT32,
-                (bins, *across),
+                (bins, channels),
                 "4.1",
                 required=True,
             ),
             MEAN_KEY: self.member(
-                path, MEAN_KEY, _FLOAT32, (bins, *across), "4.1"
+                path, MEAN_KEY, _FLOAT32, (bins, channels), "4.1"
             ),
             VAR_KEY: self.member(
-                path, VAR_KEY, _FLOAT32, (bins, *across), "4.1"
+                path, VAR_KEY, _FLOAT32, (bins, channels), "4.1"
             ),
         }
         rows = {layout.shape[0] for layout in members.values() if layout}
@@ -859,9 +850,7 @@ class _Validation:
                 "8.3",
                 "the members of the level have different numbers of rows",
             )
-        columns = {
-            layout.shape[1] for layout in members.values() if layout and across
-        }
+        columns = {layout.shape[1] for layout in members.values() if layout}
         if len(columns) > 1:
             self.add(
                 path,
