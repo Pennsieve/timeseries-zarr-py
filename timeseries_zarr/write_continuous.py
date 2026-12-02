@@ -19,7 +19,7 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
-from typing import cast
+from typing import NamedTuple, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -807,6 +807,77 @@ def _wait_for(jobs: Sequence[tuple[ChannelWriter, Future[None]]]) -> None:
             raise error
 
 
+class _Group(NamedTuple):
+    """The channels of one continuous group and the grid they share.
+
+    Attributes:
+        first: The channel index of the first channel, which names the group.
+        channels: The metadata of each channel, in column order.
+        units: The stored unit of each channel.
+        factors: The multiplier of each channel's samples.
+        placement: The runs of every channel on the shared grid.
+    """
+
+    first: int
+    channels: list[ContinuousChannelMetadata]
+    units: list[str]
+    factors: list[float]
+    placement: Placement
+
+
+def _shares_grid(
+    group: _Group, channel: ContinuousChannelMetadata, placement: Placement
+) -> bool:
+    """Return whether channel can be another column of group.
+
+    The channel must have the rate, the first sample time, the grid length, and
+    the runs table of the channels of the group.
+    """
+    head = group.channels[0]
+    return (
+        channel.rate_hz() == head.rate_hz()
+        and channel.start_us() == head.start_us()
+        and placement.num_samples == group.placement.num_samples
+        and np.array_equal(placement.table, group.placement.table)
+    )
+
+
+def _split_groups(
+    channels: Sequence[ContinuousChannelMetadata],
+    first_index: int,
+    reference_us: int,
+    opts: WriteOpts,
+) -> list[_Group]:
+    """Split channels into runs of consecutive channels that share a grid.
+
+    The channel at position k has channel index first_index + k.
+
+    Raises:
+        ValueError: If a unit does not resolve under opts.voltage_policy or
+            the runs of a channel do not place.
+    """
+    groups: list[_Group] = []
+    for index, channel in enumerate(channels, start=first_index):
+        resolved = resolve_unit(channel.unit, opts.voltage_policy)
+        placement = channel_placement(channel, reference_us)
+        if groups and _shares_grid(groups[-1], channel, placement):
+            group = groups[-1]
+            group.channels.append(channel)
+            group.units.append(resolved.unit)
+            group.factors.append(resolved.factor)
+        else:
+            groups.append(
+                _Group(
+                    index,
+                    [channel],
+                    [resolved.unit],
+                    [resolved.factor],
+                    placement,
+                )
+            )
+    return groups
+
+
 def write_continuous_channel(
     parent: ZarrGroup,
     index: int,
@@ -875,10 +946,15 @@ def write_continuous_channels(
 ) -> None:
     """Write the channels of source as groups named from str(first_index).
 
-    The groups, the raw arrays, and the level groups and members of every
-    channel are created in one call, with the attributes and shapes that
-    write_continuous_channel gives them. One pass over the windows of source
-    writes the raw array and every level of every channel. Consecutive
+    A run of consecutive channels with the same rate, first sample time,
+    grid length, and runs table is one continuous group. It is named by the
+    index of its first channel, and each channel is a column of its arrays.
+    A channel that differs from the one before it starts a new group. The
+    groups, the raw arrays, and the level groups and members of every group
+    are created in one call, with the attributes and shapes that
+    write_continuous_channel gives a group of one. One pass over the windows
+    of source writes the raw array and every level of every channel, and each
+    channel writes the shards of its own column. Consecutive
     windows are gathered into a batch of WINDOW_BATCH_ROWS rows of a channel
     or WINDOW_BATCH_BYTES, whichever comes first. Each batch dispatches one
     job per channel to opts.max_workers threads, and the next batch is read
@@ -900,8 +976,9 @@ def write_continuous_channels(
         ValueError: If a rate is not positive, if provenance is not a JSON
             object of finite values, if a voltage unit is not "uV" under
             voltage_policy require_uv, if a window does not hold one block
-            per channel (for a rank-2 window, one column per channel), if a block is not rank 1, or if a channel's blocks
-            do not total its num_samples. A unit or provenance error comes
+            per channel (for a rank-2 window, one column per channel), if a
+            block is not rank 1, or if a channel's blocks do not total its
+            num_samples. A unit or provenance error comes
             before any node is created. A window or block error leaves the
             created nodes and the shards written so far in place. Any error
             from a channel's job gains a note with the channel label, and
@@ -912,25 +989,22 @@ def write_continuous_channels(
     if not channels:
         return
     nodes: dict[str, NodeMetadata] = {}
-    plans_by_index: dict[int, list[LevelPlan]] = {}
-    placements: dict[int, Placement] = {}
-    factors: dict[int, float] = {}
-    for index, channel in enumerate(channels, start=first_index):
-        resolved = resolve_unit(channel.unit, opts.voltage_policy)
-        placements[index] = channel_placement(channel, reference_us)
-        plans_by_index[index] = _add_group_nodes(
+    groups = _split_groups(channels, first_index, reference_us, opts)
+    plans_by_group = {
+        group.first: _add_group_nodes(
             nodes,
-            index,
-            [channel],
-            [resolved.unit],
-            placements[index],
+            group.first,
+            group.channels,
+            group.units,
+            group.placement,
             reference_us,
             opts,
         )
-        factors[index] = resolved.factor
+        for group in groups
+    }
     handles = create_nodes(parent, nodes)
-    for index, placement in placements.items():
-        _write_runs(handles, index, placement, opts)
+    for group in groups:
+        _write_runs(handles, group.first, group.placement, opts)
     workers = opts.worker_count
     pool = ThreadPoolExecutor(workers, thread_name_prefix="timeseries-zarr")
     try:
@@ -939,16 +1013,17 @@ def write_continuous_channels(
         writers = [
             _channel_writer(
                 handles,
-                index,
-                index,
+                group.first,
+                group.first + column,
                 channel,
-                plans_by_index[index],
-                placements[index],
-                factors[index],
+                plans_by_group[group.first],
+                group.placement,
+                group.factors[column],
                 opts,
                 encoder,
             )
-            for index, channel in enumerate(channels, start=first_index)
+            for group in groups
+            for column, channel in enumerate(group.channels)
         ]
         jobs: list[tuple[ChannelWriter, Future[None]]] = []
         batch: list[Window] = []

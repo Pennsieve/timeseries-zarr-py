@@ -2161,3 +2161,184 @@ def test_write_continuous_channels_with_runs_counts_the_recorded_samples(
     source = _WindowSource([channel], [[block] for block in blocks])
     with pytest.raises(ValueError, match=message):
         _write_many(tmp_path, source, _OPTS)
+
+
+_GROUP_RATE_HZ = 1000.0
+_GROUP_LENGTH = 300
+
+
+def _grid_channels(continuous_source: Any, count: int) -> list[Any]:
+    """Return channels that share one rate, offset, length, and no runs."""
+    return [
+        continuous_source(
+            _series(_GROUP_LENGTH, seed=index),
+            id=f"c{index}",
+            name=f"name {index}",
+            rate_hz=_GROUP_RATE_HZ,
+        )
+        for index in range(count)
+    ]
+
+
+def test_write_continuous_channels_writes_channels_of_one_grid_as_one_group(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    multi_channel_source: type[ArrayMultiChannelSource],
+    opts: WriteOpts,
+) -> None:
+    source = multi_channel_source(_grid_channels(continuous_source, 3))
+    root = _write_many(tmp_path, source, opts, first_index=4)
+    assert sorted(root.group_keys()) == ["4"]
+    group = root["4"]
+    assert group[RAW_KEY].shape == (_GROUP_LENGTH, 3)
+    assert group[RAW_KEY].metadata.dimension_names == ("time", "channel")
+    channels = dict(group.attrs)["tsz"]["channels"]
+    assert [each["id"] for each in channels] == ["c0", "c1", "c2"]
+    for column in range(3):
+        assert np.array_equal(
+            group[RAW_KEY][:, column],
+            _series(_GROUP_LENGTH, seed=column),
+            equal_nan=True,
+        )
+
+
+def test_write_continuous_channels_writes_every_column_of_every_level(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    multi_channel_source: type[ArrayMultiChannelSource],
+    opts: WriteOpts,
+) -> None:
+    source = multi_channel_source(_grid_channels(continuous_source, 3))
+    group = _write_many(tmp_path, source, opts)["0"]
+    plans = plan_levels(
+        _GROUP_LENGTH, _GROUP_RATE_HZ, opts.level_cap, opts.min_bins
+    )
+    assert len(plans) >= 2
+    for plan in plans:
+        level = group[str(plan.level)]
+        assert level[MINMAX_KEY].shape == (plan.bins, 3, 2)
+        assert level[COUNT_KEY].shape == (plan.bins, 3)
+        for column in range(3):
+            want = _direct(_series(_GROUP_LENGTH, seed=column), 4**plan.level)
+            assert np.array_equal(
+                level[MINMAX_KEY][:, column],
+                want[:, :2].astype(np.float32),
+                equal_nan=True,
+            )
+            assert np.array_equal(level[COUNT_KEY][:, column], want[:, 4])
+
+
+def test_write_continuous_channels_shards_of_a_column_equal_a_single_write(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    multi_channel_source: type[ArrayMultiChannelSource],
+) -> None:
+    channels = _grid_channels(continuous_source, 3)
+    _write_many(tmp_path, multi_channel_source(channels), _OPTS, name="group")
+    _write(tmp_path, channels[2], _OPTS, name="single")
+    grouped = _files(tmp_path / "group" / "0")
+    single = _files(tmp_path / "single" / "0")
+    shards = [path for path in single if "/c/" in path]
+    assert len(shards) > 4
+    for path in shards:
+        # A shard key is c/row/column, with 0 for each trailing axis.
+        parts = path.split("/")
+        parts[parts.index("c") + 2] = "2"
+        assert grouped["/".join(parts)] == single[path], path
+
+
+@pytest.mark.parametrize("change", ["rate", "offset", "length", "runs"])
+def test_write_continuous_channels_starts_a_group_where_the_grid_changes(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    runs_source: Any,
+    multi_channel_source: type[ArrayMultiChannelSource],
+    change: str,
+) -> None:
+    other = {
+        "rate": continuous_source(
+            _series(_GROUP_LENGTH, seed=2), id="c2", rate_hz=500.0
+        ),
+        "offset": continuous_source(
+            _series(_GROUP_LENGTH, seed=2),
+            id="c2",
+            rate_hz=_GROUP_RATE_HZ,
+            start_us=1000,
+        ),
+        "length": continuous_source(
+            _series(_GROUP_LENGTH + 1, seed=2),
+            id="c2",
+            rate_hz=_GROUP_RATE_HZ,
+        ),
+        "runs": runs_source(
+            [(0, _clean(100, 1)), (200_000, _clean(100, 2))],
+            rate_hz=_GROUP_RATE_HZ,
+            id="c2",
+        ),
+    }[change]
+    channels = [*_grid_channels(continuous_source, 2), other]
+    root = _write_many(
+        tmp_path, multi_channel_source(channels), _OPTS, first_index=3
+    )
+    assert sorted(root.group_keys()) == ["3", "5"]
+    assert root["3"][RAW_KEY].shape == (_GROUP_LENGTH, 2)
+    assert root["5"][RAW_KEY].shape[1] == 1
+    assert [each["id"] for each in _channels_of(root["5"])] == ["c2"]
+    assert ("runs" in list(root["5"].array_keys())) == (change == "runs")
+    assert "runs" not in list(root["3"].array_keys())
+
+
+def _channels_of(group: Any) -> list[dict[str, Any]]:
+    return list(dict(group.attrs)["tsz"]["channels"])
+
+
+def test_write_continuous_channels_does_not_regroup_after_a_different_channel(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    multi_channel_source: type[ArrayMultiChannelSource],
+) -> None:
+    same = _grid_channels(continuous_source, 3)
+    odd = continuous_source(
+        _series(_GROUP_LENGTH, seed=9), id="odd", rate_hz=500.0
+    )
+    channels = [same[0], odd, same[1], same[2]]
+    root = _write_many(tmp_path, multi_channel_source(channels), _OPTS)
+    assert sorted(root.group_keys()) == ["0", "1", "2"]
+    assert [len(_channels_of(root[key])) for key in "012"] == [1, 1, 2]
+    assert [each["id"] for each in _channels_of(root["2"])] == ["c1", "c2"]
+
+
+def test_write_continuous_channels_writes_the_runs_of_a_group_once(
+    tmp_path: Path,
+    runs_source: Any,
+    multi_channel_source: type[ArrayMultiChannelSource],
+    opts: WriteOpts,
+) -> None:
+    channels = [
+        _two_runs(runs_source, seed=1, id="a"),
+        _two_runs(runs_source, seed=3, id="b"),
+    ]
+    root = _write_many(tmp_path, multi_channel_source(channels), opts)
+    assert sorted(root.group_keys()) == ["0"]
+    group = root["0"]
+    assert group["runs"][:, 2].tolist() == [0, _RUN_RESUME_US]
+    assert group[RAW_KEY].shape == (_RUN_GRID_LENGTH, 2)
+    for column, seed in enumerate((1, 3)):
+        assert np.array_equal(
+            group[RAW_KEY][:, column], _two_run_grid(seed), equal_nan=True
+        )
+
+
+@pytest.mark.parametrize("window_rows", [7, 100])
+def test_write_continuous_channels_group_bytes_ignore_the_worker_count(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    multi_channel_source: type[ArrayMultiChannelSource],
+    window_rows: int,
+) -> None:
+    channels = _grid_channels(continuous_source, 5)
+    for workers in (1, 8):
+        opts = dataclasses.replace(_OPTS_ONE_PASS, max_workers=workers)
+        source = multi_channel_source(channels, window_rows)
+        _write_many(tmp_path, source, opts, name=f"workers{workers}")
+    assert _files(tmp_path / "workers1") == _files(tmp_path / "workers8")

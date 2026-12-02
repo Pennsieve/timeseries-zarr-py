@@ -1863,6 +1863,44 @@ def test_write_bundle_keeps_list_order_across_single_and_multi_channel_sources(
     }
 
 
+def test_write_bundle_names_the_group_after_a_multi_channel_group_by_its_width(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    multi_channel_source: type[ArrayMultiChannelSource],
+    event_source: type[ArrayEventSource],
+) -> None:
+    many = multi_channel_source(
+        _zeros(continuous_source, "m0", "m1", "m2", samples=64)
+    )
+    marks = event_source([5, 6], id="marks", channel_ids=[["m1"], ["m0", "m2"]])
+    output = tmp_path / "bundle"
+    write_bundle([many], [marks], output_path=output, opts=_OPTS)
+    root = open_group(output)
+    assert sorted(root.group_keys()) == ["0", "3"]
+    assert root["0"]["raw"].shape == (64, 3)
+    assert root["3"]["channels"][:].tolist() == [[2], [5]]
+    assert validate_bundle(output, full=True) == []
+
+
+def test_write_bundle_groups_the_channels_of_each_multi_channel_source_apart(
+    tmp_path: Path,
+    continuous_source: type[ArrayContinuousSource],
+    multi_channel_source: type[ArrayMultiChannelSource],
+) -> None:
+    first = multi_channel_source(
+        _zeros(continuous_source, "a0", "a1", samples=64)
+    )
+    second = multi_channel_source(
+        _zeros(continuous_source, "b0", "b1", samples=64)
+    )
+    output = tmp_path / "bundle"
+    write_bundle([first, second], [], output_path=output, opts=_OPTS)
+    root = open_group(output)
+    assert sorted(root.group_keys()) == ["0", "2"]
+    assert root["0"]["raw"].shape == root["2"]["raw"].shape == (64, 2)
+    assert validate_bundle(output, full=True) == []
+
+
 def test_write_bundle_names_a_multi_channel_source_channel_in_a_unit_error(
     tmp_path: Path,
     continuous_source: type[ArrayContinuousSource],
