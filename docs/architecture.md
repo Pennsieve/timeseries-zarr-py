@@ -176,9 +176,9 @@ array that holds the chain `shards.py` writes, which `read_layout` checks, reads
 through `shard_read.py` and `read_plan.py`. `read_plan.py` turns a shard index
 and a block of chunks into byte ranges. It joins chunks that touch, splits a
 range above `RANGE_MAX_BYTES`, and lists the chunks the shard lacks.
-`shard_read.py` parses the shard index and decodes each chunk in the calling
-thread with `numcodecs`. Neither module imports zarr. `store_read.py` fetches
-the ranges. An `FsspecStore` reads with one call to its filesystem, a
+`shard_read.py` parses the shard index and decodes one chunk with `numcodecs`
+in whichever thread calls it. Neither module imports zarr. `store_read.py`
+fetches the ranges. An `FsspecStore` reads with one call to its filesystem, a
 `LocalStore` reads with `os.pread`, and any other store takes one gather of
 `get`. `zarr_io.py` keeps the shard indexes of an open bundle in a cache of
 `SHARD_INDEX_CACHE_BYTES`. A cold index read also fetches the indexes of the
