@@ -15,7 +15,9 @@ from tests.test_bundle import (
     _mixed_sources,
 )
 from timeseries_zarr.attrs import (
+    GroupChannelAttrs,
     continuous_channel_attrs,
+    continuous_group_attrs,
     event_channel_attrs,
     level_group_attrs,
     root_attrs,
@@ -24,6 +26,7 @@ from timeseries_zarr.attrs import (
 from timeseries_zarr.bundle import write_bundle
 from timeseries_zarr.columns import channels_rows, text_rows, text_width
 from timeseries_zarr.constants import (
+    CHANNEL_DIMENSION,
     CHANNELS_KEY,
     COUNT_KEY,
     DEFAULT_DECIMATION_FACTOR,
@@ -826,6 +829,160 @@ def write_full_bundle(path):
     (path / "recording.json").write_text(
         json.dumps({"reference_time": "2024-03-14T14:15:00+00:00"})
     )
+    return path
+
+
+GROUP_LEVELS = {
+    1: (MINMAX_KEY, MEAN_KEY, VAR_KEY, COUNT_KEY),
+    2: (MINMAX_KEY, COUNT_KEY),
+}
+"""Members of levels 1 and 2 of the group bundle."""
+
+
+def group_samples(channels, *, with_runs=False, first=0):
+    """Return the (FULL_SAMPLES, channels) raw array of the group bundle.
+
+    Column 0 holds an infinite sample and a NaN sample. With with_runs, every
+    column is NaN over FULL_GAP.
+    """
+    columns = [_odd_signal(FULL_SAMPLES, first + k) for k in range(channels)]
+    columns[0][10] = np.inf
+    columns[0][20] = np.nan
+    if with_runs:
+        for column in columns:
+            column[slice(*FULL_GAP)] = np.nan
+    return np.stack(columns, axis=1)
+
+
+def group_channel_objects(channels):
+    """Return the channel objects of the group bundle, one per column.
+
+    Even columns carry an id and column 1 carries provenance.
+    """
+    return [
+        GroupChannelAttrs(
+            name=f"g{k}",
+            id=f"id{k}" if k % 2 == 0 else None,
+            unit="uV",
+            provenance={"column": k} if k == 1 else None,
+        )
+        for k in range(channels)
+    ]
+
+
+def _write_group_rows(group, name, data, dimension_names):
+    """Create the array name under group with one column to a chunk.
+
+    Chunks hold ODD_INNER_ROWS rows and shards ODD_SHARD_ROWS rows, and both
+    hold one channel. Every other trailing axis is whole.
+    """
+    rest = data.shape[2:]
+    array = create_array(
+        group,
+        name,
+        data.shape,
+        data.dtype,
+        (ODD_INNER_ROWS, 1, *rest),
+        (ODD_SHARD_ROWS, 1, *rest),
+        {},
+        ChunkCodec("zstd", ODD_ZSTD_LEVEL),
+        dimension_names=dimension_names,
+    )
+    for start in range(0, data.shape[0], ODD_SHARD_ROWS):
+        write_region(array, start, data[start : start + ODD_SHARD_ROWS])
+
+
+def _write_group_levels(group, samples):
+    """Write the levels of GROUP_LEVELS for every column of samples."""
+    rate_hz = FULL_RATE_HZ
+    for level, members in GROUP_LEVELS.items():
+        width = DEFAULT_DECIMATION_FACTOR**level
+        statistics = [
+            _level_statistics(samples[:, k], width)
+            for k in range(samples.shape[1])
+        ]
+        level_group = create_group_with_attrs(
+            group,
+            str(level),
+            level_group_attrs(level_period_us(rate_hz, width)),
+        )
+        for member in members:
+            data = np.stack([column[member] for column in statistics], axis=1)
+            dimensions = (
+                (TIME_DIMENSION, CHANNEL_DIMENSION, None)
+                if member == MINMAX_KEY
+                else (TIME_DIMENSION, CHANNEL_DIMENSION)
+            )
+            _write_group_rows(level_group, member, data, dimensions)
+
+
+def write_group_bundle(
+    path,
+    *,
+    channels=3,
+    first=0,
+    with_runs=False,
+    old_form=False,
+    event_before=False,
+):
+    """Write a bundle that holds a continuous group of channels at path.
+
+    The group holds channels channels at FULL_RATE_HZ and FULL_SAMPLES samples
+    each, from group_samples. It has the levels of GROUP_LEVELS and, with
+    with_runs, the two runs of the full bundle. Event channel marks holds a
+    channels column. It is named first + channels and follows the group, which
+    is named first. With event_before, marks is named first and the group is
+    named first + 1. With old_form, a continuous channel in the rank-1 form
+    follows both. Returns path.
+    """
+    root = open_group(path, root_attrs())
+    samples = group_samples(channels, with_runs=with_runs, first=first)
+    name = first + 1 if event_before else first
+    event = first if event_before else first + channels
+    group = create_group_with_attrs(
+        root,
+        str(name),
+        continuous_group_attrs(
+            FULL_RATE_HZ, 0, group_channel_objects(channels)
+        ),
+    )
+    _write_group_rows(
+        group, RAW_KEY, samples, (TIME_DIMENSION, CHANNEL_DIMENSION)
+    )
+    _write_group_levels(group, samples)
+    if with_runs:
+        runs = np.array(
+            [
+                [0, FULL_GAP[0], 0],
+                [FULL_GAP[1], FULL_SAMPLES - FULL_GAP[1], FULL_RESUME_US],
+            ],
+            dtype=np.int64,
+        )
+        _write_rows(group, RUNS_KEY, runs, ("run", None))
+    last = max(name + channels, event + 1)
+    marks = create_group_with_attrs(
+        root, str(event), {TSZ_KEY: {"kind": "event", "name": "marks"}}
+    )
+    times = np.array([100_000, 200_000, 300_000], dtype=np.int64)
+    sets = [(name,), (name + channels - 1, event), ()]
+    _write_rows(marks, EVENTS_KEY, times, (EVENT_DIMENSION,))
+    _write_rows(
+        marks,
+        CHANNELS_KEY,
+        channels_rows(sets, last + int(old_form) - 1),
+        (EVENT_DIMENSION, None),
+    )
+    if old_form:
+        _write_continuous(
+            root,
+            last,
+            continuous_channel_attrs(
+                "plain", "plain-id", FULL_RATE_HZ, 0, "uV", None
+            ),
+            _odd_signal(FULL_SAMPLES, 99),
+            {1: (MINMAX_KEY, MEAN_KEY, VAR_KEY, COUNT_KEY)},
+        )
+    consolidate(root)
     return path
 
 

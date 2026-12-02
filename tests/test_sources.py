@@ -23,6 +23,8 @@ from tests.conftest import (
     RUNS_RESUME_US,
     RUNS_START_US,
     RUNS_TABLE,
+    group_samples,
+    write_group_bundle,
 )
 from tests.test_bundle import (
     _ACQUIRE,
@@ -1107,3 +1109,32 @@ def test_a_source_of_a_channel_without_runs_is_one_run(runs_bundle):
         )
         assert source.runs() == [Run(RUNS_START_US, RUNS_GRID_LENGTH)]
         assert source.num_samples() == RUNS_GRID_LENGTH
+
+
+def test_a_bundle_continuous_source_reads_the_column_of_a_group_channel(
+    tmp_path,
+):
+    bundle = open_bundle(write_group_bundle(tmp_path / "group"))
+    samples = group_samples(3)
+    for index in range(3):
+        source = BundleContinuousSource(bundle.continuous[index], epoch_us=0)
+        assert source.num_samples() == samples.shape[0]
+        np.testing.assert_array_equal(
+            source.read_samples(10, 300), samples[10:300, index]
+        )
+
+
+def test_a_rewrite_of_a_group_bundle_keeps_the_channels(tmp_path):
+    original = open_bundle(write_group_bundle(tmp_path / "group"))
+    copy = _rewrite(original, tmp_path / "copy")
+    samples = group_samples(3)
+    assert list(copy.continuous) == [0, 1, 2]
+    for index, channel in original.continuous.items():
+        rewritten = copy.continuous[index]
+        assert (rewritten.name, rewritten.unit, rewritten.id) == (
+            channel.name,
+            channel.unit,
+            channel.id if channel.id is not None else str(index),
+        )
+        assert rewritten.provenance == channel.provenance
+        np.testing.assert_array_equal(rewritten.raw[:], samples[:, index])

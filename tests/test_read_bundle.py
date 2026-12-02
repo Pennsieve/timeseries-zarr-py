@@ -12,11 +12,19 @@ from zarr.buffer import default_buffer_prototype
 from zarr.storage import MemoryStore, StorePath
 
 from tests.conftest import (
+    FULL_GAP,
+    FULL_RESUME_US,
+    FULL_SAMPLES,
+    GROUP_LEVELS,
     MEMORY_PREFIX,
     ODD_KEYS,
     ODD_VERSION,
     RUNS_TABLE,
+    _level_statistics,
+    group_channel_objects,
+    group_samples,
     memory_store,
+    write_group_bundle,
 )
 from tests.test_bundle import (
     _ACQUIRE,
@@ -775,7 +783,7 @@ def test_open_bundle_without_recording_json_reads_only_the_two_root_indices(
 
 def test_writing_through_a_raw_array_raises(mixed):
     with pytest.raises(ValueError, match="read-only"):
-        mixed.continuous[0].raw[0:1] = np.zeros(1, dtype=np.float32)
+        mixed.continuous[0].raw.array[0:1] = np.zeros(1, dtype=np.float32)
 
 
 _SMALL_CHUNK_ROWS = 20
@@ -911,7 +919,7 @@ def test_reads_fill_a_missing_shard_with_the_fill_value(mixed_bundle):
     original = open_bundle(mixed_bundle)
     store = memory_store(mixed_bundle, omit=("0/raw/c/1", "4/1/count/c/0/0"))
     bundle = open_bundle(store)
-    rows = original.continuous[0].raw.shards[0]
+    rows = original.continuous[0].raw.array.shards[0]
     expected = original.continuous[0].read().values.copy()
     expected[rows : 2 * rows] = np.nan
     np.testing.assert_array_equal(bundle.continuous[0].read().values, expected)
@@ -967,3 +975,205 @@ def test_open_bundle_rejects_a_channels_width_other_than_ceil_channel_count_over
     store = _event_bundle_with_channels(channel_count, width)
     with pytest.raises(ValueError, match="channel 0: channels must have"):
         open_bundle(store)
+
+
+_GROUP_CHANNELS = 3
+
+
+@pytest.fixture(scope="module")
+def group_bundle(tmp_path_factory):
+    return write_group_bundle(
+        tmp_path_factory.mktemp("group") / "bundle", channels=_GROUP_CHANNELS
+    )
+
+
+@pytest.fixture(scope="module")
+def group(group_bundle):
+    return open_bundle(group_bundle)
+
+
+@pytest.fixture(scope="module")
+def runs_group(tmp_path_factory):
+    path = write_group_bundle(
+        tmp_path_factory.mktemp("group-runs") / "bundle",
+        channels=_GROUP_CHANNELS,
+        with_runs=True,
+    )
+    return open_bundle(path)
+
+
+def test_open_bundle_parses_a_continuous_group_into_one_channel_per_column(
+    group,
+):
+    assert list(group.channels) == [0, 1, 2, 3]
+    assert list(group.continuous) == [0, 1, 2]
+    for index, channel in group.continuous.items():
+        assert (channel.index, channel.group, channel.column) == (
+            index,
+            0,
+            index,
+        )
+        assert channel.rate_hz == 512.0
+        assert channel.offset_us == 0
+        assert channel.num_samples == FULL_SAMPLES
+
+
+def test_open_bundle_gives_each_channel_of_a_group_its_own_attributes(group):
+    objects = group_channel_objects(_GROUP_CHANNELS)
+    for index, expected in enumerate(objects):
+        channel = group.continuous[index]
+        assert channel.name == expected.name
+        assert channel.id == expected.id
+        assert channel.unit == expected.unit
+        assert channel.provenance == expected.provenance
+
+
+def test_open_bundle_names_a_group_by_the_index_of_its_first_channel(
+    tmp_path,
+):
+    path = write_group_bundle(tmp_path / "bundle", channels=2, first=4)
+    bundle = open_bundle(path)
+    assert list(bundle.continuous) == [4, 5]
+    assert [channel.group for channel in bundle.continuous.values()] == [4, 4]
+    assert [channel.column for channel in bundle.continuous.values()] == [0, 1]
+    assert list(bundle.events) == [6]
+
+
+def test_open_bundle_indexes_the_event_channel_after_a_group_past_its_span(
+    group,
+):
+    assert list(group.events) == [_GROUP_CHANNELS]
+    assert group.events[_GROUP_CHANNELS].index == _GROUP_CHANNELS
+
+
+def test_open_bundle_counts_the_channels_of_a_group_for_the_channels_width(
+    tmp_path,
+):
+    # Group 1 ends at channel 8, so the 9 channels need 2 bytes. A count that
+    # adds 1 to the largest group name would give 1.
+    path = write_group_bundle(
+        tmp_path / "bundle", channels=8, event_before=True
+    )
+    bundle = open_bundle(path)
+    assert bundle.events[0].channels.shape == (3, 2)
+    assert list(bundle.continuous) == list(range(1, 9))
+
+
+def test_open_bundle_reads_a_group_beside_a_channel_in_the_rank_1_form(
+    tmp_path,
+):
+    path = write_group_bundle(tmp_path / "bundle", old_form=True)
+    bundle = open_bundle(path)
+    assert list(bundle.channels) == [0, 1, 2, 3, 4]
+    plain = bundle.continuous[4]
+    assert (plain.group, plain.column) == (4, 0)
+    assert plain.raw.column is None
+    assert bundle.continuous[2].raw.column == 2
+    assert bundle.events[3].channels.shape == (3, 1)
+
+
+def test_group_channels_read_the_raw_samples_of_their_column(group):
+    samples = group_samples(_GROUP_CHANNELS)
+    for index, channel in group.continuous.items():
+        np.testing.assert_array_equal(channel.read().values, samples[:, index])
+        np.testing.assert_array_equal(channel.raw[:], samples[:, index])
+
+
+def test_group_channels_read_every_member_of_every_level(group):
+    samples = group_samples(_GROUP_CHANNELS)
+    for index, channel in group.continuous.items():
+        for number, members in GROUP_LEVELS.items():
+            expected = _level_statistics(samples[:, index], 4**number)
+            bins = channel.read(level=number)
+            np.testing.assert_array_equal(bins.min, expected["minmax"][:, 0])
+            np.testing.assert_array_equal(bins.max, expected["minmax"][:, 1])
+            for member in members[1:]:
+                np.testing.assert_array_equal(
+                    getattr(bins, member), expected[member]
+                )
+
+
+def test_group_channels_hold_one_level_object_per_channel(group):
+    first, second = group.continuous[0], group.continuous[1]
+    assert list(first.levels) == [1, 2]
+    assert first.levels[1].minmax.column == 0
+    assert second.levels[1].minmax.column == 1
+    assert first.levels[1].bins == second.levels[1].bins == 251
+    assert first.levels[2].mean is None
+
+
+def test_group_channels_find_spans_and_levels_of_their_own_column(runs_group):
+    for channel in runs_group.continuous.values():
+        spans = channel.spans(level=0, gap_us=1000)
+        assert spans[0][0] == 0
+        assert spans[-1][0] == FULL_RESUME_US
+        # Column 0 holds a NaN sample and an infinite one before the gap.
+        assert len(spans) == (4 if channel.column == 0 else 2)
+        assert channel.level_for(bins=200) == 1
+        assert channel.level_for(bins=50) == 2
+        assert channel.level_for(bins=1000) == 0
+
+
+def test_group_channels_share_one_runs_table(runs_group):
+    tables = [channel.runs for channel in runs_group.continuous.values()]
+    assert tables[0] is tables[1] is tables[2]
+    np.testing.assert_array_equal(
+        tables[0],
+        [
+            [0, FULL_GAP[0], 0],
+            [FULL_GAP[1], FULL_SAMPLES - FULL_GAP[1], FULL_RESUME_US],
+        ],
+    )
+
+
+def _set_group_channels(channels):
+    def edit(document):
+        tsz = _nodes(document)["0"]["attributes"]["tsz"]
+        tsz["channels"] = channels
+
+    return edit
+
+
+def test_open_bundle_rejects_channels_that_do_not_match_the_raw_columns(
+    group_bundle,
+):
+    objects = [{"name": "a", "unit": "uV"}, {"name": "b", "unit": "uV"}]
+    store = _copy(group_bundle, edit_root=_set_group_channels(objects))
+    with pytest.raises(
+        ValueError,
+        match=r"channel group 0: tsz.channels lists 2 channels and raw has 3",
+    ):
+        open_bundle(store)
+
+
+def test_open_bundle_rejects_a_channel_object_without_a_unit(group_bundle):
+    store = _copy(
+        group_bundle, edit_root=_set_group_channels([{"name": "a"}] * 3)
+    )
+    with pytest.raises(
+        ValueError, match=r"channel group 0: tsz.channels\[0\].unit is missing"
+    ):
+        open_bundle(store)
+
+
+def test_open_bundle_rejects_a_group_that_starts_inside_another_group(
+    group_bundle,
+):
+    def add_group(document):
+        _nodes(document)["1"] = {
+            "node_type": "group",
+            "zarr_format": 3,
+            "attributes": {"tsz": {"kind": "event", "name": "inside"}},
+        }
+
+    with pytest.raises(
+        ValueError,
+        match=r"channel group 1 lies inside channel group 0, which holds "
+        r"channels 0 through 2",
+    ):
+        open_bundle(_copy(group_bundle, edit_root=add_group))
+
+
+def test_describe_lists_every_channel_of_a_group(group):
+    lines = group.describe().splitlines()
+    assert [line.split()[0] for line in lines[1:]] == ["0", "1", "2", "3"]

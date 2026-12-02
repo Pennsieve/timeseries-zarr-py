@@ -158,8 +158,8 @@ def test_level_1_envelope_stack_pads_the_shorter_channel_with_nan(
     odd, member, column
 ):
     stack = odd.stack([0, 2], level=1, member=member)
-    short = odd.continuous[0].levels[1].minmax[:, column]
-    full = odd.continuous[2].levels[1].minmax[:, column]
+    short = odd.continuous[0].levels[1].minmax[:][:, column]
+    full = odd.continuous[2].levels[1].minmax[:][:, column]
     assert stack.values.shape == (2, 750)
     np.testing.assert_array_equal(stack.values[0], _padded(short, 750, np.nan))
     np.testing.assert_array_equal(stack.values[1], full)

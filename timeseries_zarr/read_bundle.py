@@ -1,5 +1,6 @@
 """Open a bundle and parse its channels and its recording.json."""
 
+import itertools
 import os
 import warnings
 from collections.abc import Mapping, Sequence
@@ -17,6 +18,7 @@ from timeseries_zarr.constants import CHANNEL_KINDS
 from timeseries_zarr.read_continuous import (
     ContinuousChannel,
     parse_continuous_channel,
+    parse_continuous_group,
 )
 from timeseries_zarr.read_event import EventChannel, parse_event_channel
 from timeseries_zarr.read_recording import Recording, parse_recording_text
@@ -415,19 +417,21 @@ def _by_top_name[T](nodes: Mapping[str, T]) -> dict[str, dict[str, T]]:
     return grouped
 
 
-def _parse_channel(
+def _parse_channels(
     index: int,
     attributes: Mapping[str, object],
     groups: Mapping[str, ZarrGroup],
     arrays: Mapping[str, ZarrArray],
     channel_count: int | None = None,
-) -> Channel | None:
-    """Return the channel with that index, or None if its kind is unknown.
+) -> list[Channel]:
+    """Return the channels of channel group index.
 
-    An unknown kind issues a UserWarning.
+    A continuous group holds one channel for each entry of tsz.channels, and
+    any other known kind holds one channel. An unknown kind gives no channel
+    and issues a UserWarning.
 
     Args:
-        index: The channel index.
+        index: The name of the channel group.
         attributes: The attributes of the channel group.
         groups: The groups below the channel group, by relative path.
         arrays: The arrays below the channel group, by relative path.
@@ -440,11 +444,17 @@ def _parse_channel(
     where = f"channel {index}"
     kind = parse_channel_kind(attributes, where)
     if kind == "continuous":
-        return parse_continuous_channel(index, attributes, groups, arrays)
+        if _is_group(attributes, where):
+            return list(
+                parse_continuous_group(index, attributes, groups, arrays)
+            )
+        return [parse_continuous_channel(index, attributes, groups, arrays)]
     if kind == "event":
-        return parse_event_channel(
-            index, attributes, groups, arrays, channel_count
-        )
+        return [
+            parse_event_channel(
+                index, attributes, groups, arrays, channel_count
+            )
+        ]
     unknown = tsz_fields(attributes, where)["kind"]
     known = " or ".join(repr(name) for name in CHANNEL_KINDS)
     # The warning names the first caller outside this package.
@@ -453,16 +463,40 @@ def _parse_channel(
         UserWarning,
         skip_file_prefixes=(_PACKAGE_DIRECTORY,),
     )
-    return None
+    return []
+
+
+def _is_group(attributes: Mapping[str, object], where: str) -> bool:
+    """Return whether a continuous channel group lists its channels."""
+    return "channels" in tsz_fields(attributes, where)
+
+
+def _check_spans(spans: Sequence[tuple[int, int]]) -> None:
+    """Raise ValueError if a channel group starts inside a group before it.
+
+    Args:
+        spans: The name and the channel count of each channel group, sorted by
+            name.
+    """
+    for (name, width), (following, _) in itertools.pairwise(spans):
+        if following < name + width:
+            raise ValueError(
+                f"channel group {following} lies inside channel group "
+                f"{name}, which holds channels {name} through "
+                f"{name + width - 1}"
+            )
 
 
 def parse_bundle(root: ZarrGroup) -> Bundle:
     """Return the bundle that an open root group holds.
 
     A channel group is a top-level group whose name is a decimal number
-    without a leading zero, and that number is its index. The parser ignores
-    every other top-level node. It skips a channel group of unknown kind
-    with a UserWarning. It reads recording.json through the store of root.
+    without a leading zero. A continuous group that lists its channels holds
+    one channel for each entry, and its name is the index of the first. Any
+    other channel group holds one channel, and its name is its index. The
+    parser ignores every other top-level node. It skips a channel group of
+    unknown kind with a UserWarning. It reads recording.json through the
+    store of root.
 
     Args:
         root: An open root group.
@@ -470,7 +504,8 @@ def parse_bundle(root: ZarrGroup) -> Bundle:
     Raises:
         ValueError: The root tsz.version is not a major.minor string with
             major version MAJOR_VERSION. Also raised when a channel group or
-            recording.json does not parse.
+            recording.json does not parse, or when a channel group starts
+            inside the channels of the group before it.
     """
     version = parse_version(dict(root.attrs))
     groups, arrays = descendants(root)
@@ -482,19 +517,37 @@ def parse_bundle(root: ZarrGroup) -> Bundle:
         for name in groups
         if (number := canonical_number(name)) is not None
     )
-    # The channel indices of a conforming bundle are 0 through C - 1.
-    channel_count = max((number for number, _ in numbered), default=-1) + 1
+    # An event channel checks its channels column against the channel count,
+    # so every continuous group parses first.
     channels: dict[int, Channel] = {}
+    spans: list[tuple[int, int]] = []
     for index, name in numbered:
-        channel = _parse_channel(
-            index,
-            dict(groups[name].attrs),
-            groups_below.get(name, {}),
-            arrays_below.get(name, {}),
-            channel_count,
-        )
-        if channel is not None:
-            channels[index] = channel
+        attributes = dict(groups[name].attrs)
+        width = 1
+        if parse_channel_kind(attributes, f"channel {index}") == "continuous":
+            parsed = _parse_channels(
+                index,
+                attributes,
+                groups_below.get(name, {}),
+                arrays_below.get(name, {}),
+            )
+            width = len(parsed)
+            channels.update((channel.index, channel) for channel in parsed)
+        spans.append((index, width))
+    _check_spans(spans)
+    # The channel indices of a conforming bundle are 0 through C - 1.
+    channel_count = max((name + width for name, width in spans), default=0)
+    for index, name in numbered:
+        attributes = dict(groups[name].attrs)
+        if parse_channel_kind(attributes, f"channel {index}") != "continuous":
+            parsed = _parse_channels(
+                index,
+                attributes,
+                groups_below.get(name, {}),
+                arrays_below.get(name, {}),
+                channel_count,
+            )
+            channels.update((channel.index, channel) for channel in parsed)
     try:
         text = read_store_text(root, RECORDING_FILE)
     except UnicodeDecodeError as error:
@@ -505,7 +558,7 @@ def parse_bundle(root: ZarrGroup) -> Bundle:
         root=root,
         version=version,
         recording=None if text is None else parse_recording_text(text),
-        channels=MappingProxyType(channels),
+        channels=MappingProxyType(dict(sorted(channels.items()))),
     )
 
 

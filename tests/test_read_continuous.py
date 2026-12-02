@@ -16,7 +16,9 @@ from tests.conftest import (
     RUNS_RESUME_US,
     RUNS_START_US,
     RUNS_TABLE,
+    group_samples,
     runs_samples,
+    write_group_bundle,
 )
 from tests.test_bundle import _ACQUIRE
 from timeseries_zarr import read_continuous
@@ -37,6 +39,7 @@ from timeseries_zarr.read_continuous import (
     Level,
     Samples,
     parse_continuous_channel,
+    parse_continuous_group,
     plan_entries,
     read_planned,
 )
@@ -1576,3 +1579,101 @@ def test_plan_entries_rejects_a_level_the_channel_lacks(odd_bundle):
         channel = bundle.continuous[0]
         with pytest.raises(ValueError, match="has levels"):
             plan_entries(channel, None, None, 99, MINMAX_KEY)
+
+
+# Continuous groups
+
+
+def _group_nodes(location, name):
+    """Return the attributes, groups, and arrays of group name of a bundle."""
+    root = open_root(location)
+    groups, arrays = descendants(root)
+    prefix = f"{name}/"
+    return (
+        groups[name].attrs,
+        _below(groups, prefix),
+        _below(arrays, prefix),
+    )
+
+
+@pytest.fixture(scope="module")
+def group_path(tmp_path_factory):
+    return write_group_bundle(tmp_path_factory.mktemp("group") / "bundle")
+
+
+def test_parse_continuous_group_returns_one_channel_per_entry_of_channels(
+    group_path,
+):
+    channels = parse_continuous_group(0, *_group_nodes(group_path, "0"))
+    assert [channel.index for channel in channels] == [0, 1, 2]
+    assert [channel.column for channel in channels] == [0, 1, 2]
+    assert {channel.group for channel in channels} == {0}
+    assert [channel.name for channel in channels] == ["g0", "g1", "g2"]
+    assert channels[0].raw.array is channels[2].raw.array
+    assert channels[1].raw.column == 1
+
+
+def test_parse_continuous_group_numbers_channels_from_the_group_name(
+    group_path,
+):
+    channels = parse_continuous_group(7, *_group_nodes(group_path, "0"))
+    assert [channel.index for channel in channels] == [7, 8, 9]
+    assert {channel.group for channel in channels} == {7}
+
+
+def test_parse_continuous_group_rejects_a_rank_1_raw(group_path):
+    attributes, groups, arrays = _group_nodes(group_path, "0")
+    channel = _hand_build(_hand_nodes())["0"]
+    _, hand_arrays = descendants(channel)
+    with pytest.raises(ValueError, match=r"channel group 0: raw must be"):
+        parse_continuous_group(
+            0, attributes, groups, {**arrays, RAW_KEY: hand_arrays[RAW_KEY]}
+        )
+
+
+def test_parse_continuous_group_rejects_channels_that_miss_the_arrays(
+    group_path,
+):
+    attributes, groups, arrays = _group_nodes(group_path, "0")
+    attributes = {
+        TSZ_KEY: {
+            **attributes[TSZ_KEY],
+            "channels": attributes[TSZ_KEY]["channels"][:2],
+        }
+    }
+    raw = arrays[RAW_KEY]
+    narrow = zarr.create_array(
+        MemoryStore(), shape=(raw.shape[0], 2), dtype=raw.dtype, chunks=(64, 2)
+    )
+    with pytest.raises(ValueError, match=r"channels lists 2 channels and raw"):
+        parse_continuous_group(0, attributes, groups, arrays)
+    arrays = {**arrays, RAW_KEY: narrow}
+    with pytest.raises(ValueError, match=r"level 1: minmax must be"):
+        parse_continuous_group(0, attributes, groups, arrays)
+
+
+def test_parse_continuous_channel_wraps_the_arrays_of_a_rank_1_group(
+    odd_bundle,
+):
+    channel = _channel(odd_bundle, 2)
+    assert (channel.group, channel.column) == (2, 0)
+    assert channel.raw.column is None
+    assert channel.levels[1].minmax.column is None
+    assert channel.levels[1].minmax.shape == (750, 2)
+
+
+@pytest.mark.parametrize(("number", "name"), [(0, RAW_KEY), (1, MINMAX_KEY)])
+def test_read_planned_reads_a_column_of_a_group(group_path, number, name):
+    with open_bundle(group_path) as bundle:
+        channel = bundle.continuous[1]
+        expected = read_continuous.read_entries(
+            channel, None, None, number, name
+        )
+        plan = plan_entries(channel, None, None, number, name)
+        assert plan.array.column == 1
+        [fetch] = fetch_rows([(plan.array, plan.first, plan.stop)])
+        first, _, rows = read_planned(channel, plan, fetch)
+        assert first == expected[0]
+        assert rows.tobytes() == expected[2].tobytes()
+    if number == 0:
+        np.testing.assert_array_equal(rows, group_samples(3)[:, 1])
