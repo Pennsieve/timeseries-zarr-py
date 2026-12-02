@@ -14,7 +14,9 @@
 | `event_decimation_factor` | an integer of at least 2 for the count levels of event channels; `None` uses `decimation_factor` | `None` |
 | `max_levels` | most levels; `None` is the most the factors allow, 15 at a factor of 4 | `None` |
 | `min_bins` | fewest bins a level may hold | 1024 |
-| `inner_len` | inner Zarr chunk length in samples | 8192 |
+| `layout` | how a continuous group chunks its channels: `"channel"` or `"time"` | `"channel"` |
+| `channels_per_chunk` | channels in one inner chunk of the time layout; the channel layout takes `None` or 1 | `None`, which is 8 or the channels of the group if fewer |
+| `inner_len` | inner Zarr chunk length in rows; `None` gives 8192 rows, and 2 seconds of samples for `raw` in the time layout | `None` |
 | `target_shard_bytes` | target outer shard size in bytes | 16 MiB |
 | `write_var` | include per-bin variance | `False` |
 | `voltage_policy` | `"convert"` or `"require_uv"` | `"convert"` |
@@ -38,16 +40,20 @@ do not depend on it.
 writer folds every level from float64 statistics whatever the setting, so the variance
 stays exact on a channel with a large DC offset.
 
-The writer holds about 5.8 MiB per channel at the defaults, which write 15 levels,
-whatever the length of the recording. That is one partial chunk of `raw` and, for each
-level, up to `inner_len` rows of float64 statistics, plus the index of each open shard
-and up to 1 MiB of encoded chunks that wait to be written. `max_levels=8` lowers the
-figure to about 3.6 MiB.
-`timeseries_zarr.channel_writer_bytes(opts)` returns the estimate in bytes for the
-levels that `opts` allows. A `MultiChannelSource` also holds two batches of windows, the
-one that the writer folds and the one that it gathers. The writer gathers consecutive
-windows until they hold 262,144 rows of a channel or 64 MiB, so a batch holds at most
-64 MiB plus one window.
+The writer holds about 5.8 MiB per channel at the defaults, which write 15
+levels, whatever the length of the recording. That is one partial chunk of `raw`
+and, for each level, up to `inner_len` rows of float64 statistics, plus the
+index of each open shard and up to 1 MiB of encoded chunks that wait to be
+written. `max_levels=8` lowers the figure to about 3.6 MiB. The time layout
+holds about 9.4 MiB per channel at the defaults and 2000 Hz, because each
+channel holds the rows of up to two time slots of every array.
+`timeseries_zarr.channel_writer_bytes(opts, rate_hz)` returns the estimate in
+bytes for the levels that `opts` allows. The time layout needs `rate_hz` unless
+`inner_len` is set, because the rows of a `raw` chunk follow the rate. A
+`MultiChannelSource` also holds two batches of windows, the one that the writer
+folds and the one that it gathers. The writer gathers consecutive windows until
+they hold 262,144 rows of a channel or 64 MiB, so a batch holds at most 64 MiB
+plus one window.
 
 `voltage_policy="convert"` scales a voltage channel to microvolts and labels it `uV`.
 A voltage unit is exactly `V`, `mV`, `uV`, or `nV`, which scale by `1e6`, `1e3`, `1`,
@@ -59,6 +65,94 @@ scales `waveform_mean`. An event channel with no `unit` stays without one.
 `nV`, before `write_bundle` clears `output_path`.
 `timeseries_zarr.UNIT_TO_UV` maps each voltage unit name to its factor to microvolts.
 The writer keeps every other unit as given.
+
+### Compression and layout
+
+`compressor` sets the codec of every chunk of every array, `text` included. The
+default, `"blosc-zstd"`, is blosc with the Zstandard codec and bit shuffle, at
+the level that `blosc_level` gives. `"blosc-lz4"` uses the LZ4 codec in blosc.
+It decodes faster and compresses less. `"zstd"` is plain Zstandard at
+`zstd_level`, the chain of earlier releases. A reader opens all three. [Section
+7.2](./spec.md#72-codecs) of the specification lists the chains that a reader
+must accept.
+
+`layout` sets how the arrays of a continuous group chunk the channel axis. The
+[specification](./spec.md#74-chunk-shapes) states both layouts. In the channel
+layout every chunk and shard holds one channel, so each channel has its own
+shard files. In the time layout a chunk holds `channels_per_chunk` channels over
+2 seconds of samples, and a shard holds every channel of the group, so one shard
+file covers all of them for a span of time.
+
+Choose the time layout when readers fetch every channel of a group, or a subset
+of them, for a window of time. A window of all channels then takes one range
+request for each shard it touches, where the channel layout takes one for each
+channel. Choose the channel layout, the default, when readers fetch long spans
+of single channels. A read of one channel in the time layout fetches and decodes
+the chunks of the up to `channels_per_chunk` channels beside it, and the time
+layout needs more writer memory. The values a reader returns do not depend on
+the layout.
+
+This example writes eight channels in the time layout. It uses a 1000 Hz rate,
+so a `raw` chunk holds 2000 rows of 8 channels.
+
+```python
+from pathlib import Path
+
+import numpy as np
+
+from timeseries_zarr import WriteOpts, open_bundle, write_bundle
+
+RATE_HZ = 1000.0
+SAMPLES = 20_000
+CHANNELS = 8
+
+
+class Channel:
+    unit = "uV"
+
+    def __init__(self, index):
+        self.id = f"ch-{index}"
+        self.name = f"channel {index}"
+
+    def rate_hz(self):
+        return RATE_HZ
+
+    def start_us(self):
+        return 0
+
+    def num_samples(self):
+        return SAMPLES
+
+
+class Stream:
+    def __init__(self, data):
+        self._data = data
+        self._channels = [Channel(index) for index in range(CHANNELS)]
+
+    def channels(self):
+        return self._channels
+
+    def iter_windows(self):
+        yield self._data
+
+
+rng = np.random.default_rng(0)
+data = rng.normal(0.0, 50.0, size=(SAMPLES, CHANNELS)).astype(np.float32)
+
+write_bundle(
+    [Stream(data)],
+    [],
+    output_path=Path("time_layout.zarr"),
+    opts=WriteOpts(layout="time", min_bins=4),
+)
+
+with open_bundle("time_layout.zarr") as bundle:
+    first = bundle.continuous[0]
+    print(first.raw.shape, first.raw[100:103])
+```
+
+The example prints the length of one channel, `(20000,)`, and three of its
+samples.
 
 ### Decimation ladder
 
@@ -348,18 +442,20 @@ write_bundle(
 )
 ```
 
-Each channel has a channel index that names its group in the bundle. Indices count up
-from 0 through the continuous sources in list order and then the event sources. A
-multi-channel source takes one index for each channel, in channel order. A list of one
-single-channel source and one three-channel source, with one event source, uses the
-indices 0 through 3 for the continuous channels and the index 4 for the event channel.
-An event source names the channels of each event by id, and the writer sets the bit of
-each channel index in the `channels` column. An event that names no channel gets a row
-of zero bytes, which means it applies to no channel.
+Each channel has a channel index. Indices count up from 0 through the continuous
+sources in list order and then the event sources. A multi-channel source takes
+one index for each channel, in channel order. A list of one single-channel
+source and one three-channel source, with one event source, uses the indices 0
+through 3 for the continuous channels and the index 4 for the event channel. An
+event source names the channels of each event by id, and the writer sets the bit
+of each channel index in the `channels` column. An event that names no channel
+gets a row of zero bytes, which means it applies to no channel.
 
-While it sweeps, the writer holds `channel_writer_bytes(opts)` for each channel, plus two
-batches of windows. At the defaults, 256 channels hold about 1.4 GiB of channel state.
-Each shard file is written once, as its chunks complete, and nothing is read back.
+While it sweeps, the writer holds `channel_writer_bytes(opts, rate_hz)` for each
+channel, plus two batches of windows. At the defaults in the channel layout, 256
+channels hold about 1.4 GiB of channel state, and the time layout at 2000 Hz
+holds about 2.4 GiB. Each shard file is written once, as its chunks complete,
+and nothing is read back.
 
 The writer raises `ValueError` when a source breaks the window contract in one of three
 ways:
@@ -372,6 +468,18 @@ ways:
 
 Each error comes before the writer folds any level. A failed write leaves a partial
 bundle that a reader rejects.
+
+### Channel groups
+
+The writer stores consecutive channels of one source that have the same rate,
+first sample time, number of samples, and runs as one continuous group. The
+group holds one `raw` array with a column for each channel and is named by the
+index of its first channel. A channel that differs from the one before it starts
+a new group, so a source with channels at two rates writes two groups. A group
+of C channels uses C indices, and the group or event channel after it is named
+by the index after its last channel. A single-channel source is a group of one,
+and channels of two sources never share a group. The stream example above writes
+one group named `0` with four columns.
 
 ## De-identifying a bundle
 
