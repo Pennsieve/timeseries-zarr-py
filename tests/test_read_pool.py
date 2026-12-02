@@ -5,7 +5,7 @@ import pytest
 
 from timeseries_zarr.constants import READ_WORKERS
 from timeseries_zarr.read_pool import read_pool as get_pool
-from timeseries_zarr.read_pool import run_tasks
+from timeseries_zarr.read_pool import run_tasks, run_together
 
 
 def test_the_pool_has_read_workers_threads_and_is_made_once():
@@ -122,3 +122,43 @@ def test_the_call_returns_after_every_started_task_ends():
 
 def test_no_tasks_run_nothing():
     run_tasks([], 4)
+
+
+def test_run_together_runs_one_task_here_and_the_rest_on_the_pool():
+    threads = []
+    lock = threading.Lock()
+
+    def task():
+        with lock:
+            threads.append(threading.get_ident())
+        time.sleep(0.01)
+
+    run_together([task] * 4)
+    assert threads.count(threading.get_ident()) == 1
+    assert len(threads) == 4
+
+
+def test_run_together_of_one_task_runs_it_here():
+    threads = []
+    run_together([lambda: threads.append(threading.get_ident())])
+    assert threads == [threading.get_ident()]
+
+
+def test_run_together_raises_the_first_failure_in_task_order_after_all_end():
+    finished = []
+
+    def slow():
+        time.sleep(0.05)
+        finished.append(True)
+
+    def failing(name):
+        def task():
+            raise RuntimeError(name)
+
+        return task
+
+    with pytest.raises(RuntimeError, match="first"):
+        run_together([failing("first"), slow, failing("last")])
+    assert finished == [True]
+    with pytest.raises(RuntimeError, match="second"):
+        run_together([slow, failing("second"), failing("third")])

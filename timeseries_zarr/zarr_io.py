@@ -33,6 +33,8 @@ from timeseries_zarr.constants import (
     READ_WORKERS,
     SHARD_INDEX_CACHE_BYTES,
     SHARD_INDEX_PREFETCH_BYTES,
+    SPLIT_DECODE_CHUNKS,
+    SPLIT_DECODE_GROUPS,
 )
 from timeseries_zarr.extras import missing_extra_message
 from timeseries_zarr.read_plan import (
@@ -42,7 +44,7 @@ from timeseries_zarr.read_plan import (
     nearest_shards,
     plan_shard,
 )
-from timeseries_zarr.read_pool import run_tasks
+from timeseries_zarr.read_pool import run_tasks, run_together
 from timeseries_zarr.shard_read import (
     ShardCoordinates,
     ShardIndex,
@@ -1333,13 +1335,22 @@ class _Placement:
         byte_range: ByteRange,
         data: npt.NDArray[np.uint8],
         data_offset: int,
+        part: slice = slice(None),
     ) -> None:
-        """Decode the chunks of one range, which data holds from data_offset."""
+        """Decode the chunks of one range, which data holds from data_offset.
+
+        Args:
+            run: The chunks of the read that the shard holds.
+            byte_range: The range and its chunks.
+            data: The bytes that hold the range.
+            data_offset: The offset of data[0] in the shard object.
+            part: The chunks of the range to decode. The default takes all.
+        """
         chunks = zip(
-            byte_range.offsets.tolist(),
-            byte_range.lengths.tolist(),
-            byte_range.slots.tolist(),
-            byte_range.columns.tolist(),
+            byte_range.offsets[part].tolist(),
+            byte_range.lengths[part].tolist(),
+            byte_range.slots[part].tolist(),
+            byte_range.columns[part].tolist(),
             strict=True,
         )
         for offset, length, slot, column in chunks:
@@ -1711,9 +1722,15 @@ def _read_direct(reads: Sequence[_DirectRead], max_workers: int) -> None:
         [item.byte_range.stop - item.byte_range.start for item in pieces],
         min(max_workers, READ_WORKERS),
     )
+    # A read of one task has no other task to run beside it, so the chunks of
+    # its ranges decode together instead.
+    split = min(max_workers, SPLIT_DECODE_GROUPS) if len(groups) == 1 else 1
     tasks = [
         partial(
-            _decode_batch, [pieces[position] for position in group], placements
+            _decode_batch,
+            [pieces[position] for position in group],
+            placements,
+            split,
         )
         for group in groups
     ]
@@ -1721,9 +1738,16 @@ def _read_direct(reads: Sequence[_DirectRead], max_workers: int) -> None:
 
 
 def _decode_batch(
-    batch: Sequence[_Piece], placements: Sequence[_Placement]
+    batch: Sequence[_Piece], placements: Sequence[_Placement], groups: int = 1
 ) -> None:
-    """Fetch the ranges of a batch with one store call and decode them."""
+    """Fetch the ranges of a batch with one store call and decode them.
+
+    Args:
+        batch: The ranges to fetch and decode.
+        placements: The placement of each read of the call.
+        groups: The most pieces to split the chunks of one range into, which
+            decode at once. 1 decodes every range on this thread.
+    """
     wanted = [item for item in batch if item.data is None]
     fetched = iter(
         get_objects(
@@ -1741,7 +1765,7 @@ def _decode_batch(
     for item in batch:
         placement = placements[item.read]
         if item.data is not None:
-            placement.place_range(item.run, item.byte_range, item.data, 0)
+            _place(placement, item, item.data, 0, groups)
             continue
         value = next(fetched)
         if isinstance(value, Exception):
@@ -1749,9 +1773,35 @@ def _decode_batch(
         if value is None:
             placement.fill_range(item.run, item.byte_range)
             continue
-        placement.place_range(
-            item.run, item.byte_range, value, item.byte_range.start
-        )
+        _place(placement, item, value, item.byte_range.start, groups)
+
+
+def _place(
+    placement: _Placement,
+    item: _Piece,
+    data: npt.NDArray[np.uint8],
+    data_offset: int,
+    groups: int,
+) -> None:
+    """Decode the chunks of a piece, split over the pool when there are many."""
+    count = item.byte_range.offsets.size
+    if groups <= 1 or count < SPLIT_DECODE_CHUNKS:
+        placement.place_range(item.run, item.byte_range, data, data_offset)
+        return
+    size = -(-count // groups)
+    run_together(
+        [
+            partial(
+                placement.place_range,
+                item.run,
+                item.byte_range,
+                data,
+                data_offset,
+                slice(first, first + size),
+            )
+            for first in range(0, count, size)
+        ]
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)

@@ -196,7 +196,9 @@ data range in a second.
 cold index in one store call. It then splits the data ranges into tasks of at
 most `READ_BATCH_BYTES`. Each task fetches its ranges and decodes their chunks
 into the arrays. The tasks run on the pool of `read_pool.py`, which has
-`READ_WORKERS` threads. `read_rows` and `read_columns` read through the same
+`READ_WORKERS` threads. A read of one task has no other task beside it, so a
+range of at least `SPLIT_DECODE_CHUNKS` chunks decodes in up to
+`SPLIT_DECODE_GROUPS` groups at once. `read_rows` and `read_columns` read through the same
 tasks, and `stack_channels` calls `read_into` with `max_workers` as the number
 of tasks in flight.
 

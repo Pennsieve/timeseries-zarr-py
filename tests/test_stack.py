@@ -421,10 +421,10 @@ def _wrap_reads(monkeypatch, before):
     """
     real = zarr_io._decode_batch
 
-    def wrapped(batch, placements):
+    def wrapped(batch, placements, *rest):
         for number in dict.fromkeys(item.read for item in batch):
             before(placements[number]._layout)
-        return real(batch, placements)
+        return real(batch, placements, *rest)
 
     monkeypatch.setattr(zarr_io, "_decode_batch", wrapped)
 

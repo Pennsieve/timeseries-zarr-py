@@ -69,3 +69,31 @@ def run_tasks(tasks: Sequence[Callable[[], None]], workers: int) -> None:
         error = future.exception()
         if error is not None:
             raise error
+
+
+def run_together(tasks: Sequence[Callable[[], None]]) -> None:
+    """Run the tasks at once, the first on the calling thread.
+
+    The other tasks run on the shared pool. The call returns after every task
+    ends.
+
+    Args:
+        tasks: The tasks to run. The call needs at least one.
+
+    Raises:
+        Exception: The exception of the first task in order that raises one.
+    """
+    pool = read_pool()
+    futures = [pool.submit(task) for task in tasks[1:]]
+    first: Exception | None = None
+    try:
+        tasks[0]()
+    except Exception as error:  # noqa: BLE001
+        first = error
+    wait(futures)
+    if first is not None:
+        raise first
+    for future in futures:
+        failure = future.exception()
+        if failure is not None:
+            raise failure

@@ -111,6 +111,12 @@ READ_BATCH_BYTES: Final = 4 * 2**20
 READ_WORKERS: Final = 32
 """Threads of the pool that fetches and decodes the ranges of a read."""
 
+SPLIT_DECODE_CHUNKS: Final = 8
+"""Fewest chunks of one range that a lone decode task spreads over the pool."""
+
+SPLIT_DECODE_GROUPS: Final = 4
+"""Most groups that a lone decode task splits the chunks of a range into."""
+
 MIN_DECIMATION_FACTOR: Final = 2
 """Smallest ratio of the bin widths of consecutive levels."""
 

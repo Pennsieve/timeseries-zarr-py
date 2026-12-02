@@ -3850,9 +3850,9 @@ def _record_decode_threads(monkeypatch):
     threads = []
     real = zarr_io._decode_batch
 
-    def recording(batch, placements):
+    def recording(batch, placements, *rest):
         threads.append(threading.get_ident())
-        return real(batch, placements)
+        return real(batch, placements, *rest)
 
     monkeypatch.setattr(zarr_io, "_decode_batch", recording)
     return threads
@@ -3890,3 +3890,112 @@ def test_read_rows_of_one_range_decodes_on_the_calling_thread(
     threads = _record_decode_threads(monkeypatch)
     read_rows(array, 10, 20)
     assert set(threads) == {threading.get_ident()}
+
+
+# decoding the chunks of one range together
+
+WIDE_CHUNK_ROWS = 16
+WIDE_SHARD_ROWS = 512
+
+
+def wide_array(tmp_path):
+    """Return an array whose shard holds 32 chunks, in a local store."""
+    array = sharded_array(
+        tmp_path,
+        (1000,),
+        np.float32,
+        chunks=(WIDE_CHUNK_ROWS,),
+        shards=(WIDE_SHARD_ROWS,),
+    )
+    array[:] = random_values(1000, np.float32, seed=5)
+    return array
+
+
+def record_place_range(monkeypatch):
+    """Return the thread and the chunk count of each place_range call."""
+    calls = []
+    real = zarr_io._Placement.place_range
+
+    def recording(self, run, byte_range, data, offset, part=slice(None)):
+        calls.append((threading.get_ident(), byte_range.offsets[part].size))
+        return real(self, run, byte_range, data, offset, part)
+
+    monkeypatch.setattr(zarr_io._Placement, "place_range", recording)
+    return calls
+
+
+def test_a_read_of_one_range_of_many_chunks_decodes_together(
+    tmp_path, monkeypatch
+):
+    array = wide_array(tmp_path)
+    read_rows(array, 0, 10)
+    calls = record_place_range(monkeypatch)
+    rows = read_rows(array, 0, 400)
+    assert_same(rows, zarr_rows(array, 0, 400))
+    assert len(calls) == zarr_io.SPLIT_DECODE_GROUPS
+    assert sum(count for _, count in calls) == 25
+    assert len({thread for thread, _ in calls}) > 1
+    assert threading.get_ident() in {thread for thread, _ in calls}
+
+
+def test_a_read_of_one_range_of_few_chunks_decodes_in_one_call(
+    tmp_path, monkeypatch
+):
+    array = wide_array(tmp_path)
+    read_rows(array, 0, 10)
+    calls = record_place_range(monkeypatch)
+    rows = read_rows(array, 0, 7 * WIDE_CHUNK_ROWS)
+    assert_same(rows, zarr_rows(array, 0, 7 * WIDE_CHUNK_ROWS))
+    assert calls == [(threading.get_ident(), 7)]
+
+
+def wide_channels(tmp_path):
+    """Return an array with a channel axis whose shard holds 32 chunks."""
+    return channel_zarr_array(
+        tmp_path,
+        (CHANNELS,),
+        (WIDE_CHUNK_ROWS, 1),
+        (WIDE_SHARD_ROWS, 1),
+        CHANNEL_CODECS[0].values[0],
+        "lexicographic",
+    )
+
+
+@pytest.mark.parametrize(
+    ("workers", "calls_made"), [(1, 1), (2, 2), (4, 4), (32, 4)]
+)
+def test_read_into_splits_the_chunks_of_a_lone_range_by_workers(
+    tmp_path, monkeypatch, workers, calls_made
+):
+    array = wide_channels(tmp_path)
+    read_rows(ChannelArray(array, 0), 0, 10)
+    calls = record_place_range(monkeypatch)
+    read = block_read(array, 0, WIDE_SHARD_ROWS, 0, 1)
+    read_into([read], workers)
+    assert len(calls) == calls_made
+    assert sum(count for _, count in calls) == 32
+    for out, expected in zip(
+        read.outs, expected_outs(array, read), strict=True
+    ):
+        assert_same(out, expected)
+    if workers == 1:
+        assert {thread for thread, _ in calls} == {threading.get_ident()}
+
+
+def test_the_split_decode_of_a_cold_whole_shard_matches_zarr(tmp_path):
+    array = wide_array(tmp_path)
+    rows = read_rows(array, 0, WIDE_SHARD_ROWS)
+    assert_same(rows, zarr_rows(array, 0, WIDE_SHARD_ROWS))
+
+
+def test_a_corrupt_chunk_in_a_split_decode_names_the_array_and_shard(tmp_path):
+    array = wide_array(tmp_path)
+    read_rows(array, 0, 10)
+    path = shard_file(array, 0)
+    data = bytearray(path.read_bytes())
+    table = np.frombuffer(bytes(data[-(16 * 32 + 4) : -4]), dtype="<u8")
+    last = int(table.reshape(-1, 2)[31, 0])
+    data[last : last + 4] = b"\xff\xff\xff\xff"
+    path.write_bytes(bytes(data))
+    with pytest.raises(ValueError, match=r"shard 0 of array raw"):
+        read_rows(array, 0, WIDE_SHARD_ROWS)
