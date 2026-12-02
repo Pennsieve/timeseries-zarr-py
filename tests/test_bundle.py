@@ -216,10 +216,11 @@ def test_write_all_channels_writes_a_multi_channel_source_at_consecutive_indices
     group = open_group(tmp_path / "bundle")
     assert sorted(group.group_keys()) == ["0", "1", "2"]
     attrs = [dict(group[key].attrs)["tsz"] for key in "012"]
-    assert [item["id"] for item in attrs] == ["solo", "m0", "m1"]
+    ids = [item["channels"][0]["id"] for item in attrs]
+    assert ids == ["solo", "m0", "m1"]
     assert [item["offset_us"] for item in attrs] == [400, 0, 200]
     for key, samples in zip("012", (solo, first, second), strict=True):
-        assert np.array_equal(group[key]["raw"][:], samples)
+        assert np.array_equal(group[key]["raw"][:, 0], samples)
 
 
 def test_write_all_channels_resolves_event_channel_ids_of_multi_channel_source_channels(
@@ -253,7 +254,7 @@ def test_write_bundle_writes_a_mixed_bundle(
     g = open_group(output)
     assert dict(g["0"].attrs)["tsz"]["kind"] == "continuous"
     assert dict(g["1"].attrs)["tsz"]["kind"] == "event"
-    assert np.array_equal(g["0"]["raw"][:], samples)
+    assert np.array_equal(g["0"]["raw"][:, 0], samples)
     assert g["1"]["events"].shape == (3,)
 
 
@@ -310,7 +311,7 @@ def test_write_bundle_creates_missing_parent_directories(
     output = tmp_path / "a" / "b" / "bundle"
     cont = continuous_source(np.arange(8, dtype=np.float32))
     write_bundle([cont], [], output_path=output, opts=_OPTS)
-    assert open_group(output)["0"]["raw"].shape == (8,)
+    assert open_group(output)["0"]["raw"].shape == (8, 1)
 
 
 def test_write_bundle_writes_into_an_empty_directory_and_keeps_it(
@@ -322,7 +323,7 @@ def test_write_bundle_writes_into_an_empty_directory_and_keeps_it(
     cont = continuous_source(np.arange(8, dtype=np.float32))
     write_bundle([cont], [], output_path=output, opts=_OPTS)
     assert output.stat().st_ino == inode
-    assert open_group(output)["0"]["raw"].shape == (8,)
+    assert open_group(output)["0"]["raw"].shape == (8, 1)
 
 
 def test_write_bundle_replaces_a_bundle_and_keeps_its_directory(
@@ -339,7 +340,7 @@ def test_write_bundle_replaces_a_bundle_and_keeps_its_directory(
     write_bundle([second], [], output_path=output, opts=_OPTS)
     replaced = open_group(output)
     assert output.stat().st_ino == inode
-    assert replaced["0"]["raw"][:].tolist() == [1.0] * 64
+    assert replaced["0"]["raw"][:, 0].tolist() == [1.0] * 64
     assert "1" not in replaced
     assert not (output / "1").exists()
 
@@ -416,7 +417,7 @@ def test_write_bundle_leaves_an_existing_bundle_when_validation_fails(
     with pytest.raises(ValueError, match="share the id"):
         write_bundle(twins, [], output_path=output, opts=_OPTS)
     assert (output / "zarr.json").read_text() == before
-    assert open_group(output)["0"]["raw"][:].tolist() == list(range(8))
+    assert open_group(output)["0"]["raw"][:, 0].tolist() == list(range(8))
 
 
 def test_clear_output_path_removes_the_root_metadata_last(
@@ -855,9 +856,12 @@ def _check_dimension_names(nodes):
     for key, node in nodes.items():
         name = key.rpartition("/")[2]
         if node["node_type"] == "array" and name in _FIRST_DIMENSION:
+            kind = nodes[key.partition("/")[0]]["attributes"]["tsz"]["kind"]
             trailing = [None] * (len(node["shape"]) - 1)
-            if key.endswith("/count") and len(node["shape"]) == 2:
-                trailing = ["label"]
+            if kind == "continuous" and name != "runs":
+                trailing[0] = "channel"
+            if key.endswith("/count") and kind == "event":
+                trailing = ["label"] * (len(node["shape"]) == 2)
             assert node["dimension_names"] == [
                 _FIRST_DIMENSION[name],
                 *trailing,
@@ -1277,7 +1281,7 @@ def test_write_bundle_writes_the_levels_of_the_decimation_factor(
         width = factor ** int(name)
         level = group[name]
         assert level.attrs["tsz"]["period_us"] == width * 1e6 / 512.0
-        assert level["count"].shape == (-(-6000 // width),)
+        assert level["count"].shape == (-(-6000 // width), 1)
         assert int(level["count"][:].sum()) == 6000 - 40
 
 
@@ -1427,27 +1431,49 @@ def test_write_bundle_convert_leaves_a_microvolt_source_bit_identical(
     source = continuous_source(samples, unit="uV")
     output = tmp_path / "bundle"
     write_bundle([source], [], output_path=output, opts=_OPTS)
-    stored = open_group(output)["0"]["raw"][:]
+    stored = open_group(output)["0"]["raw"][:, 0]
     assert stored.tobytes() == samples.tobytes()
 
 
+def _by_channel(attrs):
+    """Return the tsz object of each channel index, from those of each group.
+
+    A channel of a continuous group gets the attributes of its group and the
+    fields of its own channel object.
+    """
+    channels = {}
+    for name, tsz in attrs.items():
+        objects = tsz.get("channels")
+        if objects is None:
+            channels[name] = tsz
+            continue
+        shared = {k: v for k, v in tsz.items() if k != "channels"}
+        for column, each in enumerate(objects):
+            channels[str(int(name) + column)] = {**shared, **each}
+    return channels
+
+
 def _channel_attrs(path):
-    """Return each channel's tsz object, read from its own zarr.json."""
-    return {
-        file.parent.name: json.loads(file.read_text())["attributes"]["tsz"]
-        for file in sorted(path.glob("*/zarr.json"))
-    }
+    """Return each channel's tsz object, read from its group's zarr.json."""
+    return _by_channel(
+        {
+            file.parent.name: json.loads(file.read_text())["attributes"]["tsz"]
+            for file in sorted(path.glob("*/zarr.json"))
+        }
+    )
 
 
 def _consolidated_attrs(path):
     """Return each channel's tsz object, read from the root's listing."""
     root = json.loads((path / "zarr.json").read_text())
     listing = root["consolidated_metadata"]["metadata"]
-    return {
-        key: entry["attributes"]["tsz"]
-        for key, entry in listing.items()
-        if "/" not in key
-    }
+    return _by_channel(
+        {
+            key: entry["attributes"]["tsz"]
+            for key, entry in listing.items()
+            if "/" not in key
+        }
+    )
 
 
 def _assert_provenance_matches(attrs, expected):
@@ -1489,7 +1515,9 @@ def test_write_bundle_reads_provenance_back_through_the_zarr_library(
 ):
     output = _write_mixed(tmp_path, continuous_source, event_source)
     group = open_group(output)
-    attrs = {key: dict(group[key].attrs)["tsz"] for key in group.group_keys()}
+    attrs = _by_channel(
+        {key: dict(group[key].attrs)["tsz"] for key in group.group_keys()}
+    )
     _assert_provenance_matches(attrs, _MIXED_PROVENANCE)
 
 
@@ -1571,7 +1599,10 @@ def _strip_provenance(document):
         document.get("consolidated_metadata", {}).get("metadata", {}).values()
     )
     for node in nodes:
-        node.get("attributes", {}).get("tsz", {}).pop("provenance", None)
+        tsz = node.get("attributes", {}).get("tsz", {})
+        tsz.pop("provenance", None)
+        for channel in tsz.get("channels", []):
+            channel.pop("provenance", None)
     return document
 
 
@@ -1658,7 +1689,7 @@ def test_write_bundle_carries_provenance_on_a_channel_too_short_for_a_level(
     write_bundle([short], [], output_path=output, opts=_SPEC_OPTS)
     nodes = _validate_bundle(output)
     assert sorted(p for p in nodes if p.startswith("0/")) == ["0/raw"]
-    assert nodes["0"]["attributes"]["tsz"]["provenance"] == _ACQUIRE
+    assert _channel_attrs(output)["0"]["provenance"] == _ACQUIRE
 
 
 def test_write_bundle_carries_provenance_on_an_event_channel_with_no_events(
@@ -2117,7 +2148,7 @@ def test_write_bundle_leaves_an_existing_bundle_when_a_source_is_incomplete(
 
 def _assert_existing_bundle_kept(output, before):
     assert (output / "zarr.json").read_text() == before
-    assert open_group(output)["0"]["raw"][:].tolist() == list(range(8))
+    assert open_group(output)["0"]["raw"][:, 0].tolist() == list(range(8))
 
 
 @pytest.mark.parametrize(

@@ -2573,7 +2573,7 @@ def test_stack_sends_two_requests_per_channel_cold_and_one_warm(
         store.reset()
         for expected in (2 * channels, channels):
             bundle.stack(list(range(channels)), 0, 5_000_000, max_workers=4)
-            raw = [key for key in store.reads if key.endswith("/raw/c/0")]
+            raw = [key for key in store.reads if key.endswith("/raw/c/0/0")]
             assert len(raw) == expected
             store.reset()
 

@@ -110,10 +110,17 @@ def _nodes(document):
 
 
 def _set_channel_field(key, field, value):
-    """Return a root edit that sets tsz.field of channel group key."""
+    """Return a root edit that sets tsz.field of channel group key.
+
+    A channel field of a continuous group goes in its first channel object.
+    """
 
     def edit(document):
-        _nodes(document)[str(key)]["attributes"]["tsz"][field] = value
+        tsz = _nodes(document)[str(key)]["attributes"]["tsz"]
+        if "channels" in tsz and field in ("name", "id", "unit", "provenance"):
+            tsz["channels"][0][field] = value
+        else:
+            tsz[field] = value
 
     return edit
 
@@ -233,7 +240,8 @@ def test_open_bundle_rejects_a_runs_array_of_the_wrong_shape(
 
     with pytest.raises(
         ValueError,
-        match=r"channel 0: runs must be an int64 array of shape \(runs, 3\)",
+        match=r"channel group 0: runs must be an int64 array of shape "
+        r"\(runs, 3\)",
     ):
         open_bundle(_copy(runs_bundle, edit_root=narrow))
 
@@ -696,7 +704,9 @@ def test_open_bundle_rejects_a_channel_group_without_a_kind(mixed_bundle):
 
 def test_open_bundle_rejects_a_channel_that_does_not_parse(mixed_bundle):
     store = _copy(mixed_bundle, edit_root=_set_channel_field(0, "rate_hz", 0))
-    with pytest.raises(ValueError, match=r"^channel 0: tsz\.rate_hz must be"):
+    with pytest.raises(
+        ValueError, match=r"^channel group 0: tsz\.rate_hz must be"
+    ):
         open_bundle(store)
 
 
@@ -737,8 +747,8 @@ def test_a_change_to_nested_provenance_leaves_the_root_attributes_unchanged(
 ):
     with open_bundle(mixed_bundle) as bundle:
         bundle.channels[0].provenance["settings"]["gain"] = 8
-        stored = dict(bundle.root["0"].attrs)["tsz"]["provenance"]
-        assert stored == _ACQUIRE
+        stored = dict(bundle.root["0"].attrs)["tsz"]["channels"][0]
+        assert stored["provenance"] == _ACQUIRE
         assert parse_bundle(bundle.root).channels[0].provenance == _ACQUIRE
 
 
@@ -783,7 +793,7 @@ def test_open_bundle_without_recording_json_reads_only_the_two_root_indices(
 
 def test_writing_through_a_raw_array_raises(mixed):
     with pytest.raises(ValueError, match="read-only"):
-        mixed.continuous[0].raw.array[0:1] = np.zeros(1, dtype=np.float32)
+        mixed.continuous[0].raw.array[0:1] = np.zeros((1, 1), dtype=np.float32)
 
 
 _SMALL_CHUNK_ROWS = 20
@@ -917,7 +927,7 @@ def test_reads_match_across_chunk_layouts_and_missing_fill_chunks(
 
 def test_reads_fill_a_missing_shard_with_the_fill_value(mixed_bundle):
     original = open_bundle(mixed_bundle)
-    store = memory_store(mixed_bundle, omit=("0/raw/c/1", "4/1/count/c/0/0"))
+    store = memory_store(mixed_bundle, omit=("0/raw/c/1/0", "4/1/count/c/0/0"))
     bundle = open_bundle(store)
     rows = original.continuous[0].raw.array.shards[0]
     expected = original.continuous[0].read().values.copy()

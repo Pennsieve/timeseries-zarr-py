@@ -411,14 +411,24 @@ def test_stack_channels_matches_bundle_stack(odd):
 
 
 def _wrap_reads(monkeypatch, before):
-    """Call before with each array that read_continuous.read_rows reads."""
+    """Call before with each array that a stack of channels reads.
+
+    Old-form channels read through read_continuous.read_rows and group
+    channels through stack.read_columns.
+    """
     read_rows = read_continuous.read_rows
+    read_columns = stack.read_columns
 
     def wrapped(array, start, stop, fetch=None):
         before(array)
         return read_rows(array, start, stop, fetch)
 
+    def wrapped_columns(array, start, stop, first, last, fetch=None):
+        before(array)
+        return read_columns(array, start, stop, first, last, fetch)
+
     monkeypatch.setattr(read_continuous, "read_rows", wrapped)
+    monkeypatch.setattr(stack, "read_columns", wrapped_columns)
 
 
 def _record_paths(monkeypatch):

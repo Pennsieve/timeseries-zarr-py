@@ -1,8 +1,9 @@
 """Write continuous channels in one pass.
 
-A channel is the raw samples plus a ladder of level groups above them. A
-level group holds one array per statistic over a shared bin axis. An empty
-input creates the arrays and writes nothing.
+A continuous group holds the raw samples of its channels as the columns of one
+array, plus a ladder of level groups above them. A level group holds one array
+per statistic over a shared bin axis, with the same columns. An empty input
+creates the arrays and writes nothing.
 
 ChannelWriter writes one channel in one pass. Each block of samples goes to
 the raw array and through a LevelFolder, and every chunk that the folder
@@ -24,12 +25,14 @@ import numpy as np
 import numpy.typing as npt
 
 from timeseries_zarr.attrs import (
+    GroupChannelAttrs,
     check_time_us,
-    continuous_channel_attrs,
+    continuous_group_attrs,
     level_group_attrs,
 )
 from timeseries_zarr.constants import (
     CHANNEL_APPEND_BYTES,
+    CHANNEL_DIMENSION,
     COUNT_KEY,
     ENVELOPE_PAIR_SIZE,
     FLOAT32_BYTES,
@@ -46,7 +49,11 @@ from timeseries_zarr.constants import (
     level_factors,
 )
 from timeseries_zarr.fold import LevelChunk, LevelFolder
-from timeseries_zarr.planning import plan_levels, raw_shape, sample_period_us
+from timeseries_zarr.planning import (
+    group_shape,
+    plan_levels,
+    sample_period_us,
+)
 from timeseries_zarr.protocols import (
     ContinuousChannelMetadata,
     ContinuousChannelSource,
@@ -63,6 +70,7 @@ from timeseries_zarr.shards import (
     ShardLayout,
 )
 from timeseries_zarr.sizing import (
+    channel_sizing,
     chunk_and_shard,
     level_sizing,
     member_sizing,
@@ -73,7 +81,6 @@ from timeseries_zarr.types import (
     ChunkShard,
     LevelMembers,
     LevelPlan,
-    ResolvedUnit,
     WriteOpts,
 )
 from timeseries_zarr.units import resolve_unit
@@ -124,20 +131,25 @@ def channel_placement(
 
 
 def _channel_group_metadata(
-    channel: ContinuousChannelMetadata,
+    channels: Sequence[ContinuousChannelMetadata],
     *,
     reference_us: int,
-    unit: str,
+    units: Sequence[str],
 ) -> NodeMetadata:
-    """Return the metadata of the channel group, as create_channel_group stores it."""
+    """Return the metadata of the group that create_channel_group stores."""
     return group_metadata(
-        continuous_channel_attrs(
-            channel.name,
-            channel.id,
-            channel.rate_hz(),
-            channel.start_us() - reference_us,
-            unit,
-            source_provenance(channel),
+        continuous_group_attrs(
+            channels[0].rate_hz(),
+            channels[0].start_us() - reference_us,
+            [
+                GroupChannelAttrs(
+                    channel.name,
+                    channel.id,
+                    unit,
+                    source_provenance(channel),
+                )
+                for channel, unit in zip(channels, units, strict=True)
+            ],
         )
     )
 
@@ -145,82 +157,89 @@ def _channel_group_metadata(
 def create_channel_group(
     parent: ZarrGroup,
     index: int,
-    channel: ContinuousChannelMetadata,
+    channels: Sequence[ContinuousChannelMetadata],
     *,
     reference_us: int,
-    unit: str,
+    units: Sequence[str],
 ) -> ZarrGroup:
-    """Create the channel group named str(index) with the continuous attributes.
+    """Create the continuous group named str(index) with its attributes.
 
-    The group stores unit as given, whatever unit the channel declares. Its
-    offset_us is the distance in microseconds from reference_us to the first
-    sample, negative for a channel that begins before it. The group carries
-    the channel's provenance when the channel has one.
+    The group stores each unit as given, whatever unit its channel declares.
+    Its rate_hz and offset_us come from the first channel. The offset_us is
+    the distance in microseconds from reference_us to the first sample,
+    negative for a group that begins before it. Each channel object carries
+    the provenance of its channel when the channel has one.
 
     Args:
-        parent: The group that receives the channel group.
-        index: The channel index that names the group.
-        channel: The channel metadata.
+        parent: The group that receives the continuous group.
+        index: The channel index of the first channel, which names the group.
+        channels: The channel metadata of each column, in column order.
         reference_us: The reference time in microseconds.
-        unit: The unit string to store.
+        units: The unit string to store for each channel.
 
     Returns:
-        The new channel group.
+        The new group.
 
     Raises:
-        ValueError: If the rate is not positive or the provenance is not a
-            JSON object of finite values.
+        ValueError: If channels is empty, the rate is not positive, or a
+            provenance is not a JSON object of finite values.
     """
     name = str(index)
     metadata = _channel_group_metadata(
-        channel, reference_us=reference_us, unit=unit
+        channels, reference_us=reference_us, units=units
     )
     return cast("ZarrGroup", create_nodes(parent, {name: metadata})[name])
 
 
 def _raw_metadata(
-    num_samples: int, sizing: ChunkShard, codec: ChunkCodec
+    num_samples: int,
+    num_channels: int,
+    sizing: ChunkShard,
+    codec: ChunkCodec,
 ) -> NodeMetadata:
     """Return the metadata of the raw array, as create_raw stores it."""
     return array_metadata(
-        raw_shape(num_samples),
+        group_shape(num_samples, num_channels),
         np.float32,
         sizing.chunk_shape,
         sizing.shard_shape,
         codec,
         {},
-        dimension_names=(TIME_DIMENSION,),
+        dimension_names=(TIME_DIMENSION, CHANNEL_DIMENSION),
     )
 
 
 def create_raw(
     group: ZarrGroup,
     num_samples: int,
+    num_channels: int,
     sizing: ChunkShard,
     codec: ChunkCodec,
 ) -> ZarrArray:
     """Create the raw array under group, with every sample unwritten.
 
-    The array is float32, named "raw", and shaped (num_samples,). Its fill
-    value is NaN, its axis is named "time", and it has no attributes. The
-    channel group carries the sample rate. A num_samples of 0 gives a
-    zero-length array.
+    The array is float32, named "raw", and shaped (num_samples,
+    num_channels). Its fill value is NaN, its axes are named "time" and
+    "channel", and it has no attributes. The group carries the sample rate. A
+    num_samples of 0 gives a zero-length array.
 
     Args:
-        group: The channel group.
-        num_samples: The length of the array.
-        sizing: The chunk and shard shapes.
+        group: The continuous group.
+        num_samples: The rows of the array.
+        num_channels: The columns of the array.
+        sizing: The chunk and shard shapes, with a channel axis.
         codec: The compression of the chunks.
 
     Returns:
         The new array.
     """
-    metadata = _raw_metadata(num_samples, sizing, codec)
+    metadata = _raw_metadata(num_samples, num_channels, sizing, codec)
     return cast("ZarrArray", create_nodes(group, {RAW_KEY: metadata})[RAW_KEY])
 
 
 def _level_metadata(
     plan: LevelPlan,
+    num_channels: int,
     sizing: ChunkShard,
     codec: ChunkCodec,
     write_var: bool,
@@ -231,10 +250,10 @@ def _level_metadata(
     Each key is the path of the node below the parent group, with prefix
     before the level name.
     """
-    member_rows = member_sizing(sizing)
+    member_rows = channel_sizing(member_sizing(sizing))
     base = f"{prefix}{plan.name}"
-    bins_shape = (plan.bins,)
-    time_only = (TIME_DIMENSION,)
+    bins_shape = group_shape(plan.bins, num_channels)
+    time_and_channel = (TIME_DIMENSION, CHANNEL_DIMENSION)
 
     def member(
         key: str,
@@ -258,20 +277,20 @@ def _level_metadata(
         f"{base}/{MINMAX_KEY}": member(
             MINMAX_KEY,
             np.float32,
-            (plan.bins, ENVELOPE_PAIR_SIZE),
+            group_shape(plan.bins, num_channels, ENVELOPE_PAIR_SIZE),
             sizing,
-            (TIME_DIMENSION, None),
+            (TIME_DIMENSION, CHANNEL_DIMENSION, None),
         ),
         f"{base}/{MEAN_KEY}": member(
-            MEAN_KEY, np.float32, bins_shape, member_rows, time_only
+            MEAN_KEY, np.float32, bins_shape, member_rows, time_and_channel
         ),
         f"{base}/{COUNT_KEY}": member(
-            COUNT_KEY, np.uint32, bins_shape, member_rows, time_only
+            COUNT_KEY, np.uint32, bins_shape, member_rows, time_and_channel
         ),
     }
     if write_var:
         nodes[f"{base}/{VAR_KEY}"] = member(
-            VAR_KEY, np.float32, bins_shape, member_rows, time_only
+            VAR_KEY, np.float32, bins_shape, member_rows, time_and_channel
         )
     return nodes
 
@@ -299,21 +318,24 @@ def _level_members(
 def create_level(
     parent: ZarrGroup,
     plan: LevelPlan,
+    num_channels: int,
     sizing: ChunkShard,
     codec: ChunkCodec,
     write_var: bool,
 ) -> LevelMembers[ZarrArray]:
     """Create the level group named by plan.level with its member arrays.
 
-    The group carries period_us. It holds minmax shaped (bins, 2), and mean
-    and count shaped (bins,), plus var when write_var is true. The float
-    members are float32 and count is uint32. sizing is the sizing of minmax,
-    and the other members take its row counts. Every member names its bin
-    axis "time".
+    The group carries period_us. It holds minmax shaped (bins, num_channels,
+    2), and mean and count shaped (bins, num_channels), plus var when
+    write_var is true. The float members are float32 and count is uint32.
+    sizing is the sizing of minmax, with a channel axis, and the other
+    members take its row counts. Every member names its bin axis "time" and
+    its second axis "channel".
 
     Args:
-        parent: The channel group.
+        parent: The continuous group.
         plan: The size and period of the level.
+        num_channels: The columns of every member.
         sizing: The chunk and shard shapes of minmax.
         codec: The compression of the chunks.
         write_var: Whether to create the var member.
@@ -327,7 +349,7 @@ def create_level(
     if plan.level < 1:
         raise ValueError("levels are numbered from 1; raw is not a level")
     handles = create_nodes(
-        parent, _level_metadata(plan, sizing, codec, write_var)
+        parent, _level_metadata(plan, num_channels, sizing, codec, write_var)
     )
     return _level_members(handles, plan, write_var)
 
@@ -561,41 +583,46 @@ class ChannelWriter:
             self._levels[chunk.level - 1].push(chunk)
 
 
-def _add_channel_nodes(
+def _add_group_nodes(
     nodes: dict[str, NodeMetadata],
-    index: int,
-    channel: ContinuousChannelMetadata,
-    resolved: ResolvedUnit,
+    first_index: int,
+    channels: Sequence[ContinuousChannelMetadata],
+    units: Sequence[str],
+    placement: Placement,
     reference_us: int,
     opts: WriteOpts,
-) -> tuple[list[LevelPlan], Placement]:
-    """Add the nodes of one channel to nodes and return its plans and placement.
+) -> list[LevelPlan]:
+    """Add the nodes of one continuous group to nodes and return its plans.
 
-    The nodes are the channel group, its raw array, every level group with its
-    members, and the runs array when the channel has two or more runs. Each is
-    keyed by its path below the parent of the channel. Raw and the levels
-    cover the grid length of the placement.
+    The nodes are the group, its raw array, every level group with its
+    members, and the runs array when the placement has two or more runs. Each
+    is keyed by its path below the parent of the group. Raw and the levels
+    cover the grid length of the placement, and every channel of the group
+    shares it.
     """
-    placement = channel_placement(channel, reference_us)
     num_samples = placement.num_samples
     plans = plan_levels(
         num_samples,
-        channel.rate_hz(),
+        channels[0].rate_hz(),
         opts.level_cap,
         opts.min_bins,
         decimation_factor=opts.continuous_factors,
     )
-    nodes[str(index)] = _channel_group_metadata(
-        channel, reference_us=reference_us, unit=resolved.unit
+    name = str(first_index)
+    nodes[name] = _channel_group_metadata(
+        channels, reference_us=reference_us, units=units
     )
-    nodes[f"{index}/{RAW_KEY}"] = _raw_metadata(
+    nodes[f"{name}/{RAW_KEY}"] = _raw_metadata(
         num_samples,
-        raw_sizing(num_samples, opts.inner_len, opts.target_shard_bytes),
+        len(channels),
+        channel_sizing(
+            raw_sizing(num_samples, opts.inner_len, opts.target_shard_bytes)
+        ),
         opts.chunk_codec,
     )
     if placement.table.shape[0] >= _MIN_RUNS_FOR_TABLE:
         runs_sizing = _runs_sizing(placement, opts)
-        nodes[f"{index}/{RUNS_KEY}"] = array_metadata(
+        nodes[f"{name}/{RUNS_KEY}"] = array_metadata(
             placement.table.shape,
             np.int64,
             runs_sizing.chunk_shape,
@@ -608,15 +635,18 @@ def _add_channel_nodes(
         nodes.update(
             _level_metadata(
                 plan,
-                level_sizing(
-                    plan.bins, opts.inner_len, opts.target_shard_bytes
+                len(channels),
+                channel_sizing(
+                    level_sizing(
+                        plan.bins, opts.inner_len, opts.target_shard_bytes
+                    )
                 ),
                 opts.chunk_codec,
                 opts.write_var,
-                prefix=f"{index}/",
+                prefix=f"{name}/",
             )
         )
-    return plans, placement
+    return plans
 
 
 def _runs_sizing(placement: Placement, opts: WriteOpts) -> ChunkShard:
@@ -629,8 +659,29 @@ def _runs_sizing(placement: Placement, opts: WriteOpts) -> ChunkShard:
     )
 
 
+def _write_runs(
+    handles: dict[str, ZarrGroup | ZarrArray],
+    first_index: int,
+    placement: Placement,
+    opts: WriteOpts,
+) -> None:
+    """Write the runs table of a group, in blocks of one shard of rows.
+
+    A group whose placement has fewer than two runs has no runs array, and
+    nothing is written.
+    """
+    runs_key = f"{first_index}/{RUNS_KEY}"
+    if runs_key not in handles:
+        return
+    runs = cast("ZarrArray", handles[runs_key])
+    block_rows = _runs_sizing(placement, opts).shard_shape[0]
+    for start in range(0, placement.table.shape[0], block_rows):
+        write_region(runs, start, placement.table[start : start + block_rows])
+
+
 def _channel_writer(
     handles: dict[str, ZarrGroup | ZarrArray],
+    first_index: int,
     index: int,
     channel: ContinuousChannelMetadata,
     plans: Sequence[LevelPlan],
@@ -639,34 +690,32 @@ def _channel_writer(
     opts: WriteOpts,
     executor: Executor | None,
 ) -> ChannelWriter:
-    """Return the writer of a channel whose nodes handles holds.
+    """Return the writer of a channel whose group nodes handles holds.
 
-    A channel with a runs array gets its table written here, in blocks of one
-    shard of rows.
+    The channel writes column index - first_index of every array of the group
+    named str(first_index).
     """
-    runs_key = f"{index}/{RUNS_KEY}"
-    if runs_key in handles:
-        runs = cast("ZarrArray", handles[runs_key])
-        block_rows = _runs_sizing(placement, opts).shard_shape[0]
-        for start in range(0, placement.table.shape[0], block_rows):
-            write_region(
-                runs, start, placement.table[start : start + block_rows]
-            )
+    base = f"{first_index}/"
+    column = index - first_index
     levels = []
     for plan in plans:
-        members = _level_members(handles, plan, opts.write_var, f"{index}/")
+        members = _level_members(handles, plan, opts.write_var, base)
         levels.append(
             LevelMembers(
-                minmax=shard_layout(members.minmax),
-                mean=shard_layout(members.mean),
-                var=None if members.var is None else shard_layout(members.var),
-                count=shard_layout(members.count),
+                minmax=shard_layout(members.minmax, column),
+                mean=shard_layout(members.mean, column),
+                var=(
+                    None
+                    if members.var is None
+                    else shard_layout(members.var, column)
+                ),
+                count=shard_layout(members.count, column),
             )
         )
     return ChannelWriter(
         index,
         channel,
-        shard_layout(cast("ZarrArray", handles[f"{index}/{RAW_KEY}"])),
+        shard_layout(cast("ZarrArray", handles[f"{base}{RAW_KEY}"]), column),
         levels,
         factor,
         opts.inner_len,
@@ -766,7 +815,7 @@ def write_continuous_channel(
     reference_us: int,
     opts: WriteOpts,
 ) -> None:
-    """Write one continuous channel as the subgroup named str(index).
+    """Write one continuous channel as a group named str(index) of one column.
 
     A voltage unit resolves under opts.voltage_policy before the group is
     created, and the raw samples are scaled to match. The source is read in
@@ -788,11 +837,13 @@ def write_continuous_channel(
             require_uv, if a voltage unit is not "uV".
     """
     resolved = resolve_unit(source.unit, opts.voltage_policy)
+    placement = channel_placement(source, reference_us)
     nodes: dict[str, NodeMetadata] = {}
-    plans, placement = _add_channel_nodes(
-        nodes, index, source, resolved, reference_us, opts
+    plans = _add_group_nodes(
+        nodes, index, [source], [resolved.unit], placement, reference_us, opts
     )
     handles = create_nodes(parent, nodes)
+    _write_runs(handles, index, placement, opts)
     block_samples = raw_sizing(
         placement.num_samples, opts.inner_len, opts.target_shard_bytes
     ).shard_shape[0]
@@ -800,6 +851,7 @@ def write_continuous_channel(
     with _pool(workers) as pool:
         writer = _channel_writer(
             handles,
+            index,
             index,
             source,
             plans,
@@ -821,10 +873,10 @@ def write_continuous_channels(
     reference_us: int,
     opts: WriteOpts,
 ) -> None:
-    """Write the channels of source as the subgroups named from str(first_index).
+    """Write the channels of source as groups named from str(first_index).
 
-    The channel groups, the raw arrays, and the level groups and members of
-    every channel are created in one call, with the attributes and shapes that
+    The groups, the raw arrays, and the level groups and members of every
+    channel are created in one call, with the attributes and shapes that
     write_continuous_channel gives them. One pass over the windows of source
     writes the raw array and every level of every channel. Consecutive
     windows are gathered into a batch of WINDOW_BATCH_ROWS rows of a channel
@@ -865,11 +917,20 @@ def write_continuous_channels(
     factors: dict[int, float] = {}
     for index, channel in enumerate(channels, start=first_index):
         resolved = resolve_unit(channel.unit, opts.voltage_policy)
-        plans_by_index[index], placements[index] = _add_channel_nodes(
-            nodes, index, channel, resolved, reference_us, opts
+        placements[index] = channel_placement(channel, reference_us)
+        plans_by_index[index] = _add_group_nodes(
+            nodes,
+            index,
+            [channel],
+            [resolved.unit],
+            placements[index],
+            reference_us,
+            opts,
         )
         factors[index] = resolved.factor
     handles = create_nodes(parent, nodes)
+    for index, placement in placements.items():
+        _write_runs(handles, index, placement, opts)
     workers = opts.worker_count
     pool = ThreadPoolExecutor(workers, thread_name_prefix="timeseries-zarr")
     try:
@@ -878,6 +939,7 @@ def write_continuous_channels(
         writers = [
             _channel_writer(
                 handles,
+                index,
                 index,
                 channel,
                 plans_by_index[index],

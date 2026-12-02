@@ -20,7 +20,7 @@ from timeseries_zarr.constants import (
 )
 from timeseries_zarr.planning import level_period_us, plan_levels
 from timeseries_zarr.shards import ArrayWriter, ChunkCodec, FileShardSink
-from timeseries_zarr.sizing import level_sizing
+from timeseries_zarr.sizing import channel_sizing, level_sizing
 from timeseries_zarr.streaming import scale_block
 from timeseries_zarr.types import ChunkShard, LevelPlan, WriteOpts
 from timeseries_zarr.validator import validate_bundle
@@ -36,7 +36,7 @@ from timeseries_zarr.zarr_io import create_nodes, open_group
 
 
 def _sizing():
-    return ChunkShard(chunk_shape=(4,), shard_shape=(8,))
+    return ChunkShard(chunk_shape=(4, 1), shard_shape=(8, 1))
 
 
 def _record_shard_files(monkeypatch):
@@ -57,6 +57,23 @@ def _record_shard_files(monkeypatch):
     monkeypatch.setattr(FileShardSink, "append", spy_append)
     monkeypatch.setattr(FileShardSink, "close", spy_close)
     return closed
+
+
+def _first_index(root, index):
+    """Return the name of the group that holds channel index, as an int."""
+    return max(int(name) for name in root.group_keys() if int(name) <= index)
+
+
+def _column(root, index, key=RAW_KEY):
+    """Return the rows of channel index of the array key of its group."""
+    first = _first_index(root, index)
+    return root[str(first)][key][:, index - first]
+
+
+def _channel_object(root, index):
+    """Return the object of channel index in the channels of its group."""
+    first = _first_index(root, index)
+    return dict(root[str(first)].attrs)["tsz"]["channels"][index - first]
 
 
 def _gappy_samples(n=26):
@@ -85,7 +102,9 @@ def test_write_continuous_channel_round_trips_samples_unchanged(
     tmp_path, continuous_source
 ):
     samples = _gappy_samples()
-    stored = _write_raw_only(tmp_path, continuous_source(samples))[RAW_KEY][:]
+    stored = _write_raw_only(tmp_path, continuous_source(samples))[RAW_KEY][
+        :, 0
+    ]
     assert stored.dtype == np.float32
     assert np.array_equal(stored, samples, equal_nan=True)
 
@@ -102,8 +121,8 @@ def test_write_continuous_channel_declares_raw_shape_time_dimension_and_nan_fill
     tmp_path, continuous_source
 ):
     arr = _write_raw_only(tmp_path, continuous_source(_gappy_samples()))["raw"]
-    assert arr.shape == (26,)
-    assert arr.metadata.dimension_names == ("time",)
+    assert arr.shape == (26, 1)
+    assert arr.metadata.dimension_names == ("time", "channel")
     assert np.isnan(arr.fill_value)
 
 
@@ -111,8 +130,8 @@ def test_write_continuous_channel_raw_chunk_and_shard_grid(
     tmp_path, continuous_source
 ):
     arr = _write_raw_only(tmp_path, continuous_source(_gappy_samples()))["raw"]
-    assert arr.chunks == (8,)
-    assert arr.shards == (32,)
+    assert arr.chunks == (8, 1)
+    assert arr.shards == (32, 1)
 
 
 def test_write_continuous_channel_empty_source_creates_a_zero_length_raw_array(
@@ -121,8 +140,8 @@ def test_write_continuous_channel_empty_source_creates_a_zero_length_raw_array(
     group = _write_raw_only(
         tmp_path, continuous_source(np.empty(0, np.float32))
     )
-    assert group["raw"].shape == (0,)
-    assert group["raw"][:].shape == (0,)
+    assert group["raw"].shape == (0, 1)
+    assert group["raw"][:].shape == (0, 1)
 
 
 def test_write_continuous_channel_writes_each_raw_shard_once_in_order(
@@ -132,8 +151,12 @@ def test_write_continuous_channel_writes_each_raw_shard_once_in_order(
     samples = _gappy_samples(70)
     group = _write_raw_only(tmp_path, continuous_source(samples))
     root = tmp_path / "bundle" / "0" / "raw" / "c"
-    assert [path for path, _ in closed] == [root / "0", root / "1", root / "2"]
-    assert np.array_equal(group[RAW_KEY][:], samples, equal_nan=True)
+    assert [path for path, _ in closed] == [
+        root / "0" / "0",
+        root / "1" / "0",
+        root / "2" / "0",
+    ]
+    assert np.array_equal(group[RAW_KEY][:, 0], samples, equal_nan=True)
 
 
 def test_write_continuous_channel_writes_every_raw_shard_of_an_all_gap_source(
@@ -162,33 +185,37 @@ def test_create_channel_group_carries_the_continuous_attributes_and_offset(
         provenance={"software": "acquire", "gain": 2},
     )
     parent = open_group(tmp_path / "bundle")
-    create_channel_group(parent, 3, channel, reference_us=5, unit="uV")
+    create_channel_group(parent, 3, [channel], reference_us=5, units=["uV"])
     group = open_group(tmp_path / "bundle")["3"]
     assert dict(group.attrs) == {
         "tsz": {
             "kind": "continuous",
-            "name": "ch name",
-            "id": "N:ch:xyz",
             "rate_hz": 32000.0,
             "offset_us": 2,
-            "unit": "uV",
-            "provenance": {"software": "acquire", "gain": 2},
+            "channels": [
+                {
+                    "name": "ch name",
+                    "id": "N:ch:xyz",
+                    "unit": "uV",
+                    "provenance": {"software": "acquire", "gain": 2},
+                }
+            ],
         }
     }
     assert list(group.array_keys()) == []
 
 
-def test_create_raw_declares_shape_dtype_and_time_dimension(
+def test_create_raw_declares_shape_dtype_and_dimensions(
     tmp_path: Path,
 ) -> None:
     group = open_group(tmp_path / "bundle")
-    created = create_raw(group, 26, _sizing(), ChunkCodec("zstd", 5))
+    created = create_raw(group, 26, 3, _sizing(), ChunkCodec("zstd", 5))
     stored = open_group(tmp_path / "bundle")[RAW_KEY]
-    assert created.shape == (26,)
-    assert stored.shape == (26,)
+    assert created.shape == (26, 3)
+    assert stored.shape == (26, 3)
     assert stored.dtype == np.float32
-    assert stored.metadata.dimension_names == ("time",)
-    assert (stored.chunks, stored.shards) == ((4,), (8,))
+    assert stored.metadata.dimension_names == ("time", "channel")
+    assert (stored.chunks, stored.shards) == ((4, 1), (8, 1))
     assert dict(stored.attrs) == {}
     assert np.isnan(stored[:]).all()
 
@@ -198,8 +225,10 @@ def _level_plan(level=1, bins=20):
 
 
 def _level_sizing(bins=20):
-    """Chunks of 4 rows and shards of 8 rows, for a (bins, 2) float32 minmax."""
-    return level_sizing(bins, inner_len=4, target_shard_bytes=64)
+    """Chunks of 4 rows and shards of 8 rows, for a (bins, 1, 2) minmax."""
+    return channel_sizing(
+        level_sizing(bins, inner_len=4, target_shard_bytes=64)
+    )
 
 
 def test_create_level_creates_a_group_named_by_the_level_with_its_period(
@@ -209,6 +238,7 @@ def test_create_level_creates_a_group_named_by_the_level_with_its_period(
     create_level(
         parent,
         _level_plan(level=3),
+        1,
         _level_sizing(),
         ChunkCodec("zstd", 5),
         False,
@@ -229,7 +259,12 @@ def test_create_level_holds_the_members_write_var_selects(
 ):
     parent = open_group(tmp_path / "bundle")
     members = create_level(
-        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), write_var
+        parent,
+        _level_plan(),
+        1,
+        _level_sizing(),
+        ChunkCodec("zstd", 5),
+        write_var,
     )
     group = open_group(tmp_path / "bundle")["1"]
     assert sorted(group.array_keys()) == sorted(expected)
@@ -239,31 +274,35 @@ def test_create_level_holds_the_members_write_var_selects(
 def test_create_level_member_shapes_and_dtypes(tmp_path):
     parent = open_group(tmp_path / "bundle")
     members = create_level(
-        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), True
+        parent, _level_plan(), 2, _level_sizing(), ChunkCodec("zstd", 5), True
     )
-    assert members.minmax.shape == (20, 2)
+    assert members.minmax.shape == (20, 2, 2)
     assert members.minmax.dtype == np.float32
     for array in (members.mean, members.var):
-        assert array.shape == (20,)
+        assert array.shape == (20, 2)
         assert array.dtype == np.float32
-    assert members.count.shape == (20,)
+    assert members.count.shape == (20, 2)
     assert members.count.dtype == np.uint32
 
 
-def test_create_level_names_the_bin_axis_time(tmp_path):
+def test_create_level_names_the_time_and_channel_axes(tmp_path):
     parent = open_group(tmp_path / "bundle")
     members = create_level(
-        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), True
+        parent, _level_plan(), 2, _level_sizing(), ChunkCodec("zstd", 5), True
     )
-    assert members.minmax.metadata.dimension_names == ("time", None)
+    assert members.minmax.metadata.dimension_names == (
+        "time",
+        "channel",
+        None,
+    )
     for array in (members.mean, members.var, members.count):
-        assert array.metadata.dimension_names == ("time",)
+        assert array.metadata.dimension_names == ("time", "channel")
 
 
 def test_create_level_floats_fill_nan_and_count_fills_zero(tmp_path):
     parent = open_group(tmp_path / "bundle")
     members = create_level(
-        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), True
+        parent, _level_plan(), 2, _level_sizing(), ChunkCodec("zstd", 5), True
     )
     for array in (members.minmax, members.mean, members.var):
         assert np.isnan(array.fill_value)
@@ -273,11 +312,14 @@ def test_create_level_floats_fill_nan_and_count_fills_zero(tmp_path):
 def test_create_level_members_share_the_minmax_row_counts(tmp_path):
     parent = open_group(tmp_path / "bundle")
     members = create_level(
-        parent, _level_plan(), _level_sizing(), ChunkCodec("zstd", 5), True
+        parent, _level_plan(), 2, _level_sizing(), ChunkCodec("zstd", 5), True
     )
-    assert (members.minmax.chunks, members.minmax.shards) == ((4, 2), (8, 2))
+    assert (members.minmax.chunks, members.minmax.shards) == (
+        (4, 1, 2),
+        (8, 1, 2),
+    )
     for array in (members.mean, members.var, members.count):
-        assert (array.chunks, array.shards) == ((4,), (8,))
+        assert (array.chunks, array.shards) == ((4, 1), (8, 1))
 
 
 def test_create_level_rejects_a_level_below_one(tmp_path):
@@ -286,6 +328,7 @@ def test_create_level_rejects_a_level_below_one(tmp_path):
         create_level(
             parent,
             _level_plan(level=0),
+            1,
             _level_sizing(),
             ChunkCodec("zstd", 5),
             False,
@@ -378,12 +421,14 @@ def test_write_continuous_channel_writes_every_planned_level(
             "tsz": {"period_us": level_period_us(32000.0, 4**plan.level)}
         }
         assert np.array_equal(
-            level[MINMAX_KEY][:], want[:, :2].astype(np.float32), equal_nan=True
+            level[MINMAX_KEY][:, 0],
+            want[:, :2].astype(np.float32),
+            equal_nan=True,
         )
-        assert np.array_equal(level[COUNT_KEY][:], want[:, 4])
-        assert _close(level[MEAN_KEY][:], want[:, 2]), plan.level
+        assert np.array_equal(level[COUNT_KEY][:, 0], want[:, 4])
+        assert _close(level[MEAN_KEY][:, 0], want[:, 2]), plan.level
         if opts.write_var:
-            assert _close(level[VAR_KEY][:], want[:, 3]), plan.level
+            assert _close(level[VAR_KEY][:, 0], want[:, 3]), plan.level
         else:
             assert VAR_KEY not in list(level.array_keys())
 
@@ -421,8 +466,8 @@ def test_write_bundle_opens_more_arrays_than_the_file_descriptor_limit(
         )
     finally:
         resource.setrlimit(resource.RLIMIT_NOFILE, limit)
-    raw = open_group(tmp_path / "bundle")["11"]["raw"]
-    np.testing.assert_array_equal(raw[:], _series(3000, seed=11))
+    root = open_group(tmp_path / "bundle")
+    np.testing.assert_array_equal(_column(root, 11), _series(3000, seed=11))
 
 
 def test_write_continuous_channel_attributes_sit_under_tsz_with_the_offset(
@@ -440,11 +485,9 @@ def test_write_continuous_channel_attributes_sit_under_tsz_with_the_offset(
     assert dict(group.attrs) == {
         "tsz": {
             "kind": "continuous",
-            "name": "ch name",
-            "id": "N:ch:xyz",
             "rate_hz": 32000.0,
             "offset_us": 2,
-            "unit": "uV",
+            "channels": [{"name": "ch name", "id": "N:ch:xyz", "unit": "uV"}],
         }
     }
 
@@ -463,14 +506,15 @@ _PROVENANCE = {
 }
 
 
-def test_write_continuous_channel_writes_the_source_provenance_under_tsz(
+def test_write_continuous_channel_writes_the_provenance_in_the_channel_object(
     tmp_path, continuous_source
 ):
     src = continuous_source(
         np.arange(64, dtype=np.float32), provenance=_PROVENANCE
     )
     group = _write(tmp_path, src, _OPTS)
-    assert dict(group.attrs)["tsz"]["provenance"] == _PROVENANCE
+    channel = dict(group.attrs)["tsz"]["channels"][0]
+    assert channel["provenance"] == _PROVENANCE
 
 
 def test_write_continuous_channel_writes_every_other_attribute_beside_provenance(
@@ -489,12 +533,16 @@ def test_write_continuous_channel_writes_every_other_attribute_beside_provenance
     assert dict(group.attrs) == {
         "tsz": {
             "kind": "continuous",
-            "name": "ch name",
-            "id": "N:ch:xyz",
             "rate_hz": 32000.0,
             "offset_us": 2,
-            "unit": "uV",
-            "provenance": _PROVENANCE,
+            "channels": [
+                {
+                    "name": "ch name",
+                    "id": "N:ch:xyz",
+                    "unit": "uV",
+                    "provenance": _PROVENANCE,
+                }
+            ],
         }
     }
 
@@ -504,7 +552,7 @@ def test_write_continuous_channel_writes_no_provenance_key_without_provenance(
 ):
     src = continuous_source(np.arange(64, dtype=np.float32))
     group = _write(tmp_path, src, _OPTS)
-    assert "provenance" not in dict(group.attrs)["tsz"]
+    assert "provenance" not in dict(group.attrs)["tsz"]["channels"][0]
 
 
 def test_write_continuous_channel_keeps_provenance_off_the_arrays_and_levels(
@@ -529,7 +577,8 @@ def test_write_continuous_channel_writes_provenance_on_a_channel_with_no_level(
     )
     group = _write(tmp_path, src, _OPTS)
     assert list(group.group_keys()) == []
-    assert dict(group.attrs)["tsz"]["provenance"] == _PROVENANCE
+    channel = dict(group.attrs)["tsz"]["channels"][0]
+    assert channel["provenance"] == _PROVENANCE
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf")])
@@ -567,7 +616,7 @@ def test_write_continuous_channel_stores_the_raw_samples_unchanged(
 ):
     samples = _series(1000)
     group = _write(tmp_path, continuous_source(samples), opts)
-    assert np.array_equal(group[RAW_KEY][:], samples, equal_nan=True)
+    assert np.array_equal(group[RAW_KEY][:, 0], samples, equal_nan=True)
 
 
 def test_write_continuous_channel_level_groups_carry_period_and_bins(
@@ -579,9 +628,9 @@ def test_write_continuous_channel_level_groups_carry_period_and_bins(
         assert dict(level.attrs) == {
             "tsz": {"period_us": level_period_us(32000.0, 4**plan.level)}
         }
-        assert level[MINMAX_KEY].shape == (plan.bins, 2)
-        assert level[MEAN_KEY].shape == (plan.bins,)
-        assert level[COUNT_KEY].shape == (plan.bins,)
+        assert level[MINMAX_KEY].shape == (plan.bins, 1, 2)
+        assert level[MEAN_KEY].shape == (plan.bins, 1)
+        assert level[COUNT_KEY].shape == (plan.bins, 1)
 
 
 def test_write_continuous_channel_members_equal_the_direct_definition_over_six_levels(
@@ -594,14 +643,14 @@ def test_write_continuous_channel_members_equal_the_direct_definition_over_six_l
     for plan in levels:
         want = _direct(samples, 4**plan.level)
         level = group[str(plan.level)]
-        minmax = level[MINMAX_KEY][:]
+        minmax = level[MINMAX_KEY][:, 0]
         assert np.array_equal(
             minmax, want[:, :2].astype(np.float32), equal_nan=True
         )
-        assert np.array_equal(level[COUNT_KEY][:], want[:, 4])
-        assert _close(level[MEAN_KEY][:], want[:, 2]), plan.level
+        assert np.array_equal(level[COUNT_KEY][:, 0], want[:, 4])
+        assert _close(level[MEAN_KEY][:, 0], want[:, 2]), plan.level
         if wide_opts.write_var:
-            assert _close(level[VAR_KEY][:], want[:, 3]), plan.level
+            assert _close(level[VAR_KEY][:, 0], want[:, 3]), plan.level
 
 
 @pytest.mark.parametrize("factor", [2, 3, 10])
@@ -627,14 +676,16 @@ def test_write_continuous_channel_members_equal_the_direct_definition_at_another
         assert dict(level.attrs) == {
             "tsz": {"period_us": level_period_us(32000.0, width)}
         }
-        assert level[MINMAX_KEY].shape == (plan.bins, 2)
+        assert level[MINMAX_KEY].shape == (plan.bins, 1, 2)
         assert np.array_equal(
-            level[MINMAX_KEY][:], want[:, :2].astype(np.float32), equal_nan=True
+            level[MINMAX_KEY][:, 0],
+            want[:, :2].astype(np.float32),
+            equal_nan=True,
         )
-        assert np.array_equal(level[COUNT_KEY][:], want[:, 4])
-        assert _close(level[MEAN_KEY][:], want[:, 2]), plan.level
+        assert np.array_equal(level[COUNT_KEY][:, 0], want[:, 4])
+        assert _close(level[MEAN_KEY][:, 0], want[:, 2]), plan.level
         if opts.write_var:
-            assert _close(level[VAR_KEY][:], want[:, 3]), plan.level
+            assert _close(level[VAR_KEY][:, 0], want[:, 3]), plan.level
 
 
 def test_write_continuous_channel_writes_the_levels_of_a_ladder(
@@ -662,14 +713,16 @@ def test_write_continuous_channel_writes_the_levels_of_a_ladder(
         assert dict(level.attrs) == {
             "tsz": {"period_us": level_period_us(32000.0, width)}
         }
-        assert level[MINMAX_KEY].shape == (plan.bins, 2)
+        assert level[MINMAX_KEY].shape == (plan.bins, 1, 2)
         assert np.array_equal(
-            level[MINMAX_KEY][:], want[:, :2].astype(np.float32), equal_nan=True
+            level[MINMAX_KEY][:, 0],
+            want[:, :2].astype(np.float32),
+            equal_nan=True,
         )
-        assert np.array_equal(level[COUNT_KEY][:], want[:, 4])
-        assert _close(level[MEAN_KEY][:], want[:, 2]), plan.level
+        assert np.array_equal(level[COUNT_KEY][:, 0], want[:, 4])
+        assert _close(level[MEAN_KEY][:, 0], want[:, 2]), plan.level
         if opts.write_var:
-            assert _close(level[VAR_KEY][:], want[:, 3]), plan.level
+            assert _close(level[VAR_KEY][:, 0], want[:, 3]), plan.level
 
 
 def _tree_bytes(root):
@@ -699,7 +752,7 @@ def test_write_continuous_channel_writes_the_same_bytes_for_a_default_ladder(
     _write(tmp_path, continuous_source(samples), default, name="default")
     _write(tmp_path, continuous_source(samples), changed, name="changed")
     want = _tree_bytes(tmp_path / "default")
-    assert any(key.endswith(COUNT_KEY + "/c/0") for key in want)
+    assert any(key.endswith(COUNT_KEY + "/c/0/0") for key in want)
     assert _tree_bytes(tmp_path / "changed") == want
 
 
@@ -718,10 +771,10 @@ def test_write_continuous_channel_at_2x_gets_more_than_15_levels_by_default(
     assert sorted(group.group_keys(), key=int) == [str(k) for k in range(1, 17)]
     top = group["16"]
     want = _direct(samples, 2**16)
-    assert top[COUNT_KEY].shape == (2,)
-    assert np.array_equal(top[COUNT_KEY][:], want[:, 4])
+    assert top[COUNT_KEY].shape == (2, 1)
+    assert np.array_equal(top[COUNT_KEY][:, 0], want[:, 4])
     assert np.array_equal(
-        top[MINMAX_KEY][:], want[:, :2].astype(np.float32), equal_nan=True
+        top[MINMAX_KEY][:, 0], want[:, :2].astype(np.float32), equal_nan=True
     )
     assert dict(top.attrs) == {
         "tsz": {"period_us": level_period_us(32000.0, 2**16)}
@@ -735,7 +788,7 @@ def test_write_continuous_channel_one_pass_variance_is_exact_beyond_a_large_offs
     group = _write(tmp_path, continuous_source(samples), _WIDE_ONE_PASS)
     for plan in plan_levels(8199, 32000.0, 8, 2):
         want = _direct(samples, 4**plan.level)[:, 3]
-        assert _close(group[str(plan.level)][VAR_KEY][:], want), plan.level
+        assert _close(group[str(plan.level)][VAR_KEY][:, 0], want), plan.level
 
 
 def test_write_continuous_channel_var_members_exist_only_when_write_var_is_on(
@@ -760,10 +813,10 @@ def test_write_continuous_channel_both_modes_agree_on_minmax_count_and_mean(
     for plan in plan_levels(8199, 32000.0, 8, 2):
         left, right = a[str(plan.level)], b[str(plan.level)]
         assert np.array_equal(
-            left[MINMAX_KEY][:], right[MINMAX_KEY][:], equal_nan=True
+            left[MINMAX_KEY][:, 0], right[MINMAX_KEY][:, 0], equal_nan=True
         )
-        assert np.array_equal(left[COUNT_KEY][:], right[COUNT_KEY][:])
-        assert _close(left[MEAN_KEY][:], right[MEAN_KEY][:])
+        assert np.array_equal(left[COUNT_KEY][:, 0], right[COUNT_KEY][:, 0])
+        assert _close(left[MEAN_KEY][:, 0], right[MEAN_KEY][:, 0])
 
 
 def test_write_continuous_channel_too_short_for_a_level_gets_raw_only(
@@ -782,7 +835,7 @@ def test_write_continuous_channel_empty_source_writes_an_empty_raw_array(
     tmp_path, continuous_source, opts
 ):
     group = _write(tmp_path, continuous_source(np.empty(0, np.float32)), opts)
-    assert group[RAW_KEY].shape == (0,)
+    assert group[RAW_KEY].shape == (0, 1)
     assert list(group.group_keys()) == []
 
 
@@ -847,8 +900,8 @@ def test_write_continuous_channel_scales_a_volts_source_to_microvolts(
     samples = _series(1000, offset=0.005, scale=0.001)
     group = _write(tmp_path, continuous_source(samples, unit="volts"), opts)
     want = samples * np.float32(1e6)
-    assert group.attrs["tsz"]["unit"] == "uV"
-    assert np.array_equal(group[RAW_KEY][:], want, equal_nan=True)
+    assert group.attrs["tsz"]["channels"][0]["unit"] == "uV"
+    assert np.array_equal(group[RAW_KEY][:, 0], want, equal_nan=True)
 
 
 def test_write_continuous_channel_folds_levels_from_the_scaled_samples(
@@ -858,7 +911,7 @@ def test_write_continuous_channel_folds_levels_from_the_scaled_samples(
     group = _write(tmp_path, continuous_source(samples, unit="volts"), opts)
     scaled = (samples * np.float32(1e6)).astype(np.float32)
     want = _direct(scaled, 4)[:, 2]
-    assert _close(group["1"]["mean"][:], want)
+    assert _close(group["1"]["mean"][:, 0], want)
 
 
 def test_write_continuous_channel_leaves_an_unknown_unit_unchanged(
@@ -866,8 +919,8 @@ def test_write_continuous_channel_leaves_an_unknown_unit_unchanged(
 ):
     samples = _series(1000)
     group = _write(tmp_path, continuous_source(samples, unit="pA"), opts)
-    assert group.attrs["tsz"]["unit"] == "pA"
-    assert np.array_equal(group[RAW_KEY][:], samples, equal_nan=True)
+    assert group.attrs["tsz"]["channels"][0]["unit"] == "pA"
+    assert np.array_equal(group[RAW_KEY][:, 0], samples, equal_nan=True)
 
 
 class _WindowSource:
@@ -981,12 +1034,14 @@ def _assert_levels_equal_the_definition(
             "tsz": {"period_us": level_period_us(rate_hz, 4**plan.level)}
         }
         assert np.array_equal(
-            level[MINMAX_KEY][:], want[:, :2].astype(np.float32), equal_nan=True
+            level[MINMAX_KEY][:, 0],
+            want[:, :2].astype(np.float32),
+            equal_nan=True,
         )
-        assert np.array_equal(level[COUNT_KEY][:], want[:, 4])
-        assert _close(level[MEAN_KEY][:], want[:, 2]), plan.level
+        assert np.array_equal(level[COUNT_KEY][:, 0], want[:, 4])
+        assert _close(level[MEAN_KEY][:, 0], want[:, 2]), plan.level
         if opts.write_var:
-            assert _close(level[VAR_KEY][:], want[:, 3]), plan.level
+            assert _close(level[VAR_KEY][:, 0], want[:, 3]), plan.level
         else:
             assert VAR_KEY not in list(level.array_keys())
 
@@ -1002,7 +1057,7 @@ def test_write_continuous_channels_stores_each_channels_raw_samples_unchanged(
     ]
     root = _write_many(tmp_path, multi_channel_source(channels), _OPTS)
     for index, expected in enumerate(samples):
-        stored = root[str(index)][RAW_KEY][:]
+        stored = _column(root, index)
         assert stored.dtype == np.float32
         assert np.array_equal(stored, expected, equal_nan=True)
 
@@ -1030,7 +1085,8 @@ def test_write_continuous_channels_names_the_groups_from_the_first_index_in_chan
     )
     assert sorted(root.group_keys()) == ["4", "5", "6"]
     stored = [dict(root[key].attrs)["tsz"] for key in ("4", "5", "6")]
-    assert [(tsz["id"], tsz["name"]) for tsz in stored] == [
+    objects = [tsz["channels"][0] for tsz in stored]
+    assert [(each["id"], each["name"]) for each in objects] == [
         ("a", "name a"),
         ("b", "name b"),
         ("c", "name c"),
@@ -1057,7 +1113,7 @@ def test_write_continuous_channels_writes_each_shard_file_once_whatever_the_wind
     )
     _assert_each_shard_file_written_once(tmp_path / "bundle", closed)
     for index, expected in enumerate(samples):
-        stored = root[str(index)][RAW_KEY][:]
+        stored = _column(root, index)
         assert np.array_equal(stored, expected, equal_nan=True)
 
 
@@ -1079,10 +1135,9 @@ def test_write_continuous_channels_scales_each_channel_by_its_own_unit(
     ]
     root = _write_many(tmp_path, multi_channel_source(channels), _OPTS)
     for index, (_, factor, stored_unit) in enumerate(cases):
-        group = root[str(index)]
         want = samples * np.float32(factor) if factor != 1.0 else samples
-        assert group.attrs["tsz"]["unit"] == stored_unit
-        assert np.array_equal(group[RAW_KEY][:], want, equal_nan=True)
+        assert _channel_object(root, index)["unit"] == stored_unit
+        assert np.array_equal(_column(root, index), want, equal_nan=True)
 
 
 def test_write_continuous_channels_writes_each_channels_provenance_on_its_group(
@@ -1097,8 +1152,8 @@ def test_write_continuous_channels_writes_each_channels_provenance_on_its_group(
         continuous_source(np.arange(64, dtype=np.float32), id="b"),
     ]
     root = _write_many(tmp_path, multi_channel_source(channels), _OPTS)
-    assert dict(root["0"].attrs)["tsz"]["provenance"] == _PROVENANCE
-    assert "provenance" not in dict(root["1"].attrs)["tsz"]
+    assert _channel_object(root, 0)["provenance"] == _PROVENANCE
+    assert "provenance" not in _channel_object(root, 1)
 
 
 def test_write_continuous_channels_writes_an_empty_raw_array_for_a_channel_without_samples(
@@ -1113,9 +1168,9 @@ def test_write_continuous_channels_writes_an_empty_raw_array_for_a_channel_witho
         continuous_source(samples, id="full"),
     ]
     root = _write_many(tmp_path, multi_channel_source(channels), opts)
-    assert root["0"][RAW_KEY].shape == (0,)
+    assert root["0"][RAW_KEY].shape == (0, 1)
     assert list(root["0"].group_keys()) == []
-    assert np.array_equal(root["1"][RAW_KEY][:], samples, equal_nan=True)
+    assert np.array_equal(_column(root, 1), samples, equal_nan=True)
 
 
 def test_write_continuous_channels_accepts_channels_of_different_lengths_and_rates(
@@ -1138,7 +1193,7 @@ def test_write_continuous_channels_accepts_channels_of_different_lengths_and_rat
             each.shape[0], rate, _OPTS.level_cap, _OPTS.min_bins
         )
         assert group.attrs["tsz"]["rate_hz"] == rate
-        assert np.array_equal(group[RAW_KEY][:], each, equal_nan=True)
+        assert np.array_equal(group[RAW_KEY][:, 0], each, equal_nan=True)
         assert sorted(group.group_keys()) == sorted(str(p.level) for p in plans)
 
 
@@ -1212,7 +1267,7 @@ def test_write_continuous_channels_accepts_strided_column_views(
     assert not windows[0][0].flags["C_CONTIGUOUS"]
     root = _write_many(tmp_path, _WindowSource(channels, windows), _OPTS)
     for index in range(3):
-        stored = root[str(index)][RAW_KEY][:]
+        stored = _column(root, index)
         assert np.array_equal(stored, matrix[:, index], equal_nan=True)
 
 
@@ -1225,7 +1280,7 @@ def test_write_continuous_channels_casts_a_float64_block_to_float32(
     channels = [continuous_source(narrow, id="a", unit="volts")]
     windows = [[wide[:100]], [wide[100:]]]
     root = _write_many(tmp_path, _WindowSource(channels, windows), _OPTS)
-    stored = root["0"][RAW_KEY][:]
+    stored = _column(root, 0)
     assert stored.dtype == np.float32
     assert np.array_equal(stored, narrow * np.float32(1e6))
 
@@ -1237,8 +1292,8 @@ def test_write_continuous_channels_needs_only_channel_metadata(
     samples = [np.arange(40, dtype=np.float32), np.arange(10, dtype=np.float32)]
     windows = [[samples[0][:25], samples[1]], [samples[0][25:], samples[1][:0]]]
     root = _write_many(tmp_path, _WindowSource(channels, windows), _OPTS)
-    assert np.array_equal(root["0"][RAW_KEY][:], samples[0])
-    assert np.array_equal(root["1"][RAW_KEY][:], samples[1])
+    assert np.array_equal(_column(root, 0), samples[0])
+    assert np.array_equal(_column(root, 1), samples[1])
 
 
 def test_write_continuous_channels_reads_the_windows_once(
@@ -1378,7 +1433,7 @@ def test_write_continuous_channels_rejects_too_many_samples_before_writing_past_
         rf"and declares {declared}",
     ):
         _write_many(tmp_path, _WindowSource([channel], windows), _OPTS)
-    assert [path.parent.parent.name for path, _ in closed] == (
+    assert [path.parent.parent.parent.name for path, _ in closed] == (
         ["raw"] * closed_shards
     )
     assert all(size > 0 for _, size in closed)
@@ -1491,19 +1546,19 @@ def test_a_written_bundle_equals_the_definition_over_six_levels(
         group = root[str(index)]
         plans = plan_levels(each.shape[0], 32000.0, opts.level_cap, 2)
         assert len(plans) == 6
-        assert np.array_equal(group[RAW_KEY][:], each, equal_nan=True)
+        assert np.array_equal(group[RAW_KEY][:, 0], each, equal_nan=True)
         for plan in plans:
             want = _direct(each, 4**plan.level)
             level = group[str(plan.level)]
-            minmax = level[MINMAX_KEY][:]
+            minmax = level[MINMAX_KEY][:, 0]
             assert minmax.shape == (plan.bins, 2)
             assert np.array_equal(
                 minmax, want[:, :2].astype(np.float32), equal_nan=True
             )
-            assert np.array_equal(level[COUNT_KEY][:], want[:, 4])
-            assert _close(level[MEAN_KEY][:], want[:, 2]), plan.level
+            assert np.array_equal(level[COUNT_KEY][:, 0], want[:, 4])
+            assert _close(level[MEAN_KEY][:, 0], want[:, 2]), plan.level
             if write_var:
-                assert _close(level[VAR_KEY][:], want[:, 3]), plan.level
+                assert _close(level[VAR_KEY][:, 0], want[:, 3]), plan.level
             else:
                 assert VAR_KEY not in list(level.array_keys())
 
@@ -1663,7 +1718,7 @@ def test_write_continuous_channels_gathers_windows_into_one_job(
     channel = continuous_source(samples, id="a")
     root = _write_many(tmp_path, _WindowSource([channel], windows), _OPTS)
     assert writes == written
-    assert np.array_equal(root["0"][RAW_KEY][:], samples, equal_nan=True)
+    assert np.array_equal(_column(root, 0), samples, equal_nan=True)
 
 
 def test_write_continuous_channels_writes_the_same_bundle_with_and_without_gathering(
@@ -1750,7 +1805,7 @@ def test_write_continuous_channels_casts_a_rank_2_window_to_float32(
     source = _WindowSource(channels, _matrix_windows(samples, 128, dtype))
     root = _write_many(tmp_path, source, _OPTS)
     for index, each in enumerate(samples):
-        assert np.array_equal(root[str(index)][RAW_KEY][:], each)
+        assert np.array_equal(_column(root, index), each)
 
 
 def test_write_continuous_channels_accepts_an_empty_rank_2_window(
@@ -1760,7 +1815,7 @@ def test_write_continuous_channels_accepts_an_empty_rank_2_window(
     channels = [continuous_source(each) for each in samples]
     windows = [np.zeros((0, 2), np.float32), *_matrix_windows(samples, 40)]
     root = _write_many(tmp_path, _WindowSource(channels, windows), _OPTS)
-    assert np.array_equal(root["1"][RAW_KEY][:], samples[1])
+    assert np.array_equal(_column(root, 1), samples[1])
 
 
 @pytest.mark.parametrize("columns", [1, 3])
@@ -1819,8 +1874,8 @@ def test_write_continuous_channel_writes_nan_between_runs_and_the_runs_array(
     tmp_path: Path, runs_source: Any, opts: WriteOpts
 ) -> None:
     group = _write(tmp_path, _two_runs(runs_source), opts)
-    assert group[RAW_KEY].shape == (_RUN_GRID_LENGTH,)
-    assert np.array_equal(group[RAW_KEY][:], _two_run_grid(), equal_nan=True)
+    assert group[RAW_KEY].shape == (_RUN_GRID_LENGTH, 1)
+    assert np.array_equal(group[RAW_KEY][:, 0], _two_run_grid(), equal_nan=True)
     runs = group["runs"]
     assert runs.shape == (2, 3)
     assert runs.dtype == np.int64
@@ -1852,7 +1907,7 @@ def test_write_continuous_channel_levels_over_a_pause_equal_the_fold_of_the_grid
     _assert_levels_equal_the_definition(
         group, _two_run_grid(), _RUN_RATE_HZ, opts
     )
-    count = group["1"][COUNT_KEY][:]
+    count = group["1"][COUNT_KEY][:, 0]
     assert count[_RUN_FIRST // 4 : _RUN_RESUME_INDEX // 4].sum() == 0
     assert count[: _RUN_FIRST // 4].min() == 4
 
@@ -1870,7 +1925,7 @@ def test_write_continuous_channel_pushes_a_pause_in_pieces_of_one_raw_shard(
 
     monkeypatch.setattr(ChannelWriter, "_push_rows", spy)
     group = _write(tmp_path, _two_runs(runs_source), _OPTS)
-    assert group[RAW_KEY].shards == (32,)
+    assert group[RAW_KEY].shards == (32, 1)
     gap = _RUN_RESUME_INDEX - _RUN_FIRST
     assert pieces == [32] * (gap // 32) + [gap % 32]
 
@@ -1922,8 +1977,8 @@ def test_write_continuous_channel_records_a_pause_shorter_than_a_period_without_
         [(0, _clean(40, 1)), (40_300, _clean(30, 2))], rate_hz=1000.0
     )
     group = _write(tmp_path, source, _OPTS)
-    assert group[RAW_KEY].shape == (70,)
-    assert not np.isnan(group[RAW_KEY][:]).any()
+    assert group[RAW_KEY].shape == (70, 1)
+    assert not np.isnan(group[RAW_KEY][:, 0]).any()
     assert group["runs"][:].tolist() == [[0, 40, 0], [40, 30, 40_300]]
 
 
@@ -2040,7 +2095,7 @@ def test_write_continuous_channel_straddling_block_lands_in_both_runs(
     shard = group[RAW_KEY].shards[0]
     assert _RUN_FIRST % shard != 0
     assert sum(pushed[: _RUN_FIRST // shard + 1]) > _RUN_FIRST
-    assert np.array_equal(group[RAW_KEY][:], _two_run_grid(), equal_nan=True)
+    assert np.array_equal(group[RAW_KEY][:, 0], _two_run_grid(), equal_nan=True)
 
 
 def test_write_continuous_channels_with_runs_matches_the_single_channel_write(
@@ -2070,9 +2125,7 @@ def test_write_continuous_channels_with_runs_matches_the_single_channel_write(
     assert "1/runs/zarr.json" not in right
     assert left.keys() == right.keys()
     assert [name for name in left if left[name] != right[name]] == []
-    assert np.array_equal(
-        root["0"][RAW_KEY][:], _two_run_grid(1), equal_nan=True
-    )
+    assert np.array_equal(_column(root, 0), _two_run_grid(1), equal_nan=True)
 
 
 def test_write_continuous_channels_splits_a_rank_2_window_at_a_run_boundary(
@@ -2088,12 +2141,8 @@ def test_write_continuous_channels_splits_a_rank_2_window_at_a_run_boundary(
     windows = [recorded[:130], recorded[130:310], recorded[310:]]
     source = _WindowSource(channels, windows)
     root = _write_many(tmp_path, source, _OPTS)
-    assert np.array_equal(
-        root["0"][RAW_KEY][:], _two_run_grid(1), equal_nan=True
-    )
-    assert np.array_equal(
-        root["1"][RAW_KEY][:], _two_run_grid(3), equal_nan=True
-    )
+    assert np.array_equal(_column(root, 0), _two_run_grid(1), equal_nan=True)
+    assert np.array_equal(_column(root, 1), _two_run_grid(3), equal_nan=True)
 
 
 @pytest.mark.parametrize(

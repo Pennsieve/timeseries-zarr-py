@@ -48,6 +48,12 @@ def _tsz(node):
     return dict(node.attrs)["tsz"]
 
 
+def _channel_object(group):
+    """Return the object of the one channel of a group, or its own tsz."""
+    tsz = _tsz(group)
+    return tsz["channels"][0] if "channels" in tsz else tsz
+
+
 def _arrays(root):
     return {
         path: node
@@ -79,8 +85,8 @@ def test_mixed_bundle_holds_two_continuous_and_three_event_channels(
         "3": "event",
         "4": "event",
     }
-    assert root["0"]["raw"].shape == (8192,)
-    assert root["1"]["raw"].shape == (16384,)
+    assert root["0"]["raw"].shape == (8192, 1)
+    assert root["1"]["raw"].shape == (16384, 1)
     assert [root[key]["events"].shape for key in ("2", "3", "4")] == [
         (400,),
         (6,),
@@ -90,7 +96,7 @@ def test_mixed_bundle_holds_two_continuous_and_three_event_channels(
     assert root["2"]["events"].dtype == np.int64
     assert sorted(root["0"].group_keys()) == ["1", "2"]
     assert sorted(root["1"].group_keys()) == ["1", "2", "3"]
-    assert root["0"]["raw"].chunks == (256,)
+    assert root["0"]["raw"].chunks == (256, 1)
 
 
 def test_mixed_bundle_recording_json_holds_both_times_and_the_identity(
@@ -107,7 +113,8 @@ def test_mixed_bundle_recording_json_holds_both_times_and_the_identity(
 def test_mixed_bundle_carries_the_provenance_of_three_channels(mixed_bundle):
     root = _open(mixed_bundle)
     provenance = {
-        key: _tsz(root[key]).get("provenance") for key in root.group_keys()
+        key: _channel_object(root[key]).get("provenance")
+        for key in root.group_keys()
     }
     assert provenance == _MIXED_PROVENANCE
 
@@ -120,7 +127,10 @@ def test_write_mixed_writes_each_variant_under_its_name(write_mixed, tmp_path):
     assert (first / RECORDING_FILE).is_file()
     assert not (second / RECORDING_FILE).exists()
     root = _open(second)
-    assert all("provenance" not in _tsz(root[key]) for key in root.group_keys())
+    assert all(
+        "provenance" not in _channel_object(root[key])
+        for key in root.group_keys()
+    )
 
 
 def test_write_mixed_passes_the_base_and_the_options_to_the_writer(
@@ -172,7 +182,7 @@ def test_memory_bundle_opens_with_plain_zarr(
     assert root.metadata.consolidated_metadata is not None
     assert sorted(root.group_keys()) == sorted(on_disk.group_keys())
     assert np.array_equal(
-        root["1"]["raw"][:], on_disk["1"]["raw"][:], equal_nan=True
+        root["1"]["raw"][:, 0], on_disk["1"]["raw"][:, 0], equal_nan=True
     )
 
 
@@ -525,8 +535,8 @@ def test_runs_bundle_channel_0_holds_the_runs_array_and_channel_1_none(
 
 def test_runs_bundle_channels_share_one_grid_length(runs_bundle):
     root = _open(runs_bundle)
-    assert root["0"]["raw"].shape == (RUNS_GRID_LENGTH,)
-    assert root["1"]["raw"].shape == (RUNS_GRID_LENGTH,)
+    assert root["0"]["raw"].shape == (RUNS_GRID_LENGTH, 1)
+    assert root["1"]["raw"].shape == (RUNS_GRID_LENGTH, 1)
     assert RUNS_TABLE[-1][0] + RUNS_TABLE[-1][1] == RUNS_GRID_LENGTH
 
 
@@ -539,7 +549,7 @@ def test_runs_bundle_channel_0_starts_at_the_reference_time(runs_bundle):
 def test_runs_bundle_raw_is_nan_between_the_runs_and_the_samples_elsewhere(
     runs_bundle,
 ):
-    raw = _open(runs_bundle)["0"]["raw"][:]
+    raw = _open(runs_bundle)["0"]["raw"][:, 0]
     first, second = runs_samples()
     end = RUNS_LENGTHS[0]
     resume = RUNS_TABLE[1][0]
@@ -549,7 +559,7 @@ def test_runs_bundle_raw_is_nan_between_the_runs_and_the_samples_elsewhere(
 
 
 def test_runs_bundle_count_is_zero_over_the_pause(runs_bundle):
-    count = _open(runs_bundle)["0"]["1"]["count"][:]
+    count = _open(runs_bundle)["0"]["1"]["count"][:, 0]
     assert (count[1024:1216] == 0).all()
     assert count[:1024].min() == 4
     assert count[1216:].min() == 4

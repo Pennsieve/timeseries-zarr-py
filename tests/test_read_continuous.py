@@ -68,9 +68,15 @@ def _channel(location, key):
     root = open_root(location)
     groups, arrays = descendants(root)
     prefix = f"{key}/"
+    attributes = groups[str(key)].attrs
+    if "channels" in attributes["tsz"]:
+        (channel,) = parse_continuous_group(
+            key, attributes, _below(groups, prefix), _below(arrays, prefix)
+        )
+        return channel
     return parse_continuous_channel(
         key,
-        groups[str(key)].attrs,
+        attributes,
         _below(groups, prefix),
         _below(arrays, prefix),
     )
