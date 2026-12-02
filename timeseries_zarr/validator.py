@@ -605,7 +605,7 @@ class _Validation:
                 )
         table = self.check_runs(path, rate, offset, samples)
         levels = self.check_levels(path, rate, samples, across)
-        if self.full and raw is not None and samples is not None and not across:
+        if self.full and raw is not None and samples is not None:
             self.full_continuous(path, table, levels)
 
     def rate_attribute(

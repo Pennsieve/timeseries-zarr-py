@@ -29,6 +29,9 @@ type _Floats = npt.NDArray[np.float64]
 class LevelArrays:
     """The arrays of one continuous level.
 
+    The arrays have a channel axis after the rows when raw has one, so count
+    has shape (bins, channels) and minmax has shape (bins, channels, 2).
+
     Attributes:
         path: The path of the level group.
         width: The bin width in samples.
@@ -187,16 +190,31 @@ def _exact_mismatch(
     return np.asarray(differs)
 
 
+def _stored_members(
+    level: LevelArrays, window: slice
+) -> dict[str, npt.NDArray[Any]]:
+    """Return the stored rows in window of every member of level."""
+    members = {
+        "count": level.count,
+        "minmax": level.minmax,
+        "mean": level.mean,
+        "var": level.var,
+    }
+    return {
+        name: np.asarray(array[window])
+        for name, array in members.items()
+        if array is not None
+    }
+
+
 def _compare_block(
     audit: _LevelAudit,
-    level: LevelArrays,
+    stored: dict[str, npt.NDArray[Any]],
     first_bin: int,
     statistics: _Statistics,
 ) -> None:
-    """Compare the members of level with the statistics of one block."""
-    rows = statistics.count.shape[0]
-    window = slice(first_bin, first_bin + rows)
-    stored_count = np.asarray(level.count[window]).astype(np.int64)
+    """Compare the stored rows of one channel with the statistics of a block."""
+    stored_count = stored["count"].astype(np.int64)
     audit.record(
         "count",
         first_bin,
@@ -204,25 +222,20 @@ def _compare_block(
         stored_count,
         statistics.count,
     )
-    stored_minmax = np.asarray(level.minmax[window])
     audit.record(
         "minmax",
         first_bin,
-        _exact_mismatch(stored_minmax, statistics.minmax),
-        stored_minmax,
+        _exact_mismatch(stored["minmax"], statistics.minmax),
+        stored["minmax"],
         statistics.minmax,
     )
-    for name, member, reference in (
-        ("mean", level.mean, statistics.mean),
-        ("var", level.var, statistics.var),
-    ):
-        if member is None:
+    for name, reference in (("mean", statistics.mean), ("var", statistics.var)):
+        if name not in stored:
             continue
-        stored = np.asarray(member[window])
         passes = _within_tolerance(
-            stored, reference, statistics.max_abs, variance=name == "var"
+            stored[name], reference, statistics.max_abs, variance=name == "var"
         )
-        audit.record(name, first_bin, ~passes, stored, reference)
+        audit.record(name, first_bin, ~passes, stored[name], reference)
 
 
 _RECOMPUTED = {
@@ -233,8 +246,14 @@ _RECOMPUTED = {
 }
 
 
-def _audit_findings(level: LevelArrays, audit: _LevelAudit) -> list[Finding]:
-    """Return one finding for each member of a level that has mismatches."""
+def _audit_findings(
+    level: LevelArrays, audit: _LevelAudit, column: int | None
+) -> list[Finding]:
+    """Return one finding for each member of a level that has mismatches.
+
+    A finding about a channel of a group names its column.
+    """
+    where = "" if column is None else f"column {column}, "
     findings = []
     for name, mismatch in audit.members.items():
         if mismatch.bins:
@@ -242,12 +261,17 @@ def _audit_findings(level: LevelArrays, audit: _LevelAudit) -> list[Finding]:
                 Finding(
                     f"{level.path}/{name}",
                     "8.4",
-                    f"bin {mismatch.first} holds {mismatch.stored}, but "
-                    f"{_RECOMPUTED[name]} of its finite samples is "
+                    f"{where}bin {mismatch.first} holds {mismatch.stored}, "
+                    f"but {_RECOMPUTED[name]} of its finite samples is "
                     f"{mismatch.expected}; {mismatch.bins} bins differ",
                 )
             )
     return findings
+
+
+def _block_rows(columns: int, unit: int) -> int:
+    """Return the rows of a block of raw, a multiple of unit."""
+    return unit * max(1, _BLOCK_ELEMENTS // (unit * columns))
 
 
 def check_continuous_levels(
@@ -258,30 +282,51 @@ def check_continuous_levels(
     Reads raw once, in blocks that hold whole bins of every level. The count
     and minmax members must equal the recomputed values. The mean and var
     members must lie within the tolerance of section 8.4 of the values
-    recomputed in binary64.
+    recomputed in binary64. A group of channels has a raw array of shape
+    (samples, channels), and the check covers every column.
 
     Args:
-        raw: The raw array of the channel.
+        raw: The raw array of the channel or of the group.
         levels: The levels to check. Each member must have
             ceil(len(raw) / width) rows.
 
     Returns:
-        One finding for each member that differs, naming its first bin.
+        One finding for each member and column that differs, naming its first
+        bin and, for a group, its column.
     """
     if not levels:
         return []
     unit = math.lcm(*(level.width for level in levels))
-    step = unit * max(1, _BLOCK_ELEMENTS // unit)
-    audits = [_LevelAudit() for _ in levels]
+    grouped = len(raw.shape) > 1
+    columns = raw.shape[1] if grouped else 1
+    step = _block_rows(columns, unit)
+    audits = [[_LevelAudit() for _ in range(columns)] for _ in levels]
     for start in range(0, raw.shape[0], step):
         block = np.asarray(raw[start : start + step])
-        for level, audit in zip(levels, audits, strict=True):
-            statistics = _bin_statistics(block, level.width)
-            _compare_block(audit, level, start // level.width, statistics)
+        for level, level_audits in zip(levels, audits, strict=True):
+            first_bin = start // level.width
+            rows = -(-block.shape[0] // level.width)
+            stored = _stored_members(level, slice(first_bin, first_bin + rows))
+            for column, audit in enumerate(level_audits):
+                samples = block[:, column] if grouped else block
+                held = (
+                    {name: rows[:, column] for name, rows in stored.items()}
+                    if grouped
+                    else stored
+                )
+                _compare_block(
+                    audit,
+                    held,
+                    first_bin,
+                    _bin_statistics(samples, level.width),
+                )
     return [
         finding
-        for level, audit in zip(levels, audits, strict=True)
-        for finding in _audit_findings(level, audit)
+        for level, level_audits in zip(levels, audits, strict=True)
+        for column, audit in enumerate(level_audits)
+        for finding in _audit_findings(
+            level, audit, column if grouped else None
+        )
     ]
 
 
@@ -292,20 +337,32 @@ def check_raw_outside_runs(
 
     Args:
         path: The path of the raw array, for the finding.
-        raw: The raw array.
+        raw: The raw array. A group of channels has shape (samples,
+            channels), and the check covers every column.
         table: The runs table of the channel, which satisfies section 4.2.
 
     Returns:
-        A finding for the first sample that is not NaN, or none.
+        A finding for the first sample that is not NaN in each column, or
+        none. A finding about a column of a group names the column.
     """
-    for start in range(0, raw.shape[0], _BLOCK_ELEMENTS):
-        block = np.asarray(raw[start : start + _BLOCK_ELEMENTS])
-        try:
-            check_outside_runs(path, block, start, table)
-        except ValueError as error:
-            message = str(error).removeprefix(f"{path}: ")
-            return [Finding(path, "4.2", message)]
-    return []
+    grouped = len(raw.shape) > 1
+    columns = raw.shape[1] if grouped else 1
+    step = _block_rows(columns, 1)
+    findings: dict[int, Finding] = {}
+    for start in range(0, raw.shape[0], step):
+        block = np.asarray(raw[start : start + step])
+        for column in range(columns):
+            if column in findings:
+                continue
+            try:
+                check_outside_runs(
+                    path, block[:, column] if grouped else block, start, table
+                )
+            except ValueError as error:
+                message = str(error).removeprefix(f"{path}: ")
+                where = f"column {column}: " if grouped else ""
+                findings[column] = Finding(path, "4.2", where + message)
+    return [findings[column] for column in sorted(findings)]
 
 
 def check_count_level(

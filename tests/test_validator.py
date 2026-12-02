@@ -1406,3 +1406,38 @@ def test_a_level_member_with_the_wrong_columns_is_a_finding(
 def test_a_group_with_a_name_attribute_still_validates(group):
     edit(group, "0", tsz(name="extra", unit="uV"))
     assert validate_bundle(group) == []
+
+
+@pytest.fixture
+def runs_group(tmp_path_factory, tmp_path):
+    source = write_group_bundle(
+        tmp_path_factory.mktemp("group-runs") / "bundle",
+        channels=3,
+        with_runs=True,
+    )
+    destination = tmp_path / "bundle"
+    shutil.copytree(source, destination)
+    return destination
+
+
+def test_a_group_with_runs_has_no_findings_under_full_validation(runs_group):
+    assert validate_bundle(runs_group, full=True) == []
+
+
+def test_full_validation_names_the_column_of_a_wrong_mean(runs_group):
+    write_array(runs_group, "0/1/mean", (5, 2), 12345.0)
+    findings = validate_bundle(runs_group, full=True)
+    assert_findings(findings, ("0/1/mean", "8.4", "column 2, bin 5 holds"))
+
+
+def test_full_validation_names_the_column_of_a_sample_between_runs(
+    runs_group,
+):
+    write_array(runs_group, "0/raw", (450, 1), 1.0)
+    findings = validate_bundle(runs_group, full=True)
+    assert_contains(
+        findings, "0/raw", "4.2", "column 1: raw sample 450 lies outside"
+    )
+    assert not [
+        f for f in findings if f.path == "0/raw" and "column 0" in f.message
+    ]

@@ -4,7 +4,12 @@ import zarr
 from zarr.storage import MemoryStore
 
 from tests.conftest import ArrayContinuousSource
-from timeseries_zarr import WriteOpts, validate_bundle, write_bundle
+from timeseries_zarr import (
+    WriteOpts,
+    validate_bundle,
+    validate_full,
+    write_bundle,
+)
 from timeseries_zarr.validate_full import (
     LevelArrays,
     _bin_statistics,
@@ -302,6 +307,110 @@ def test_raw_samples_outside_every_run_must_be_nan():
     findings = check_raw_outside_runs("0/raw", _array(samples), table)
     assert [(f.path, f.section) for f in findings] == [("0/raw", "4.2")]
     assert findings[0].message.startswith("raw sample 6 lies outside")
+
+
+# Groups of channels.
+
+_GROUP_COLUMNS = 3
+
+
+def _group_samples(rows=100):
+    """Return a (rows, 3) array of noise with a different seed per column."""
+    return np.stack(
+        [_noisy(rows, seed=k, offset=10.0 * k) for k in range(_GROUP_COLUMNS)],
+        axis=1,
+    )
+
+
+def _group_level(samples, width, **changes):
+    """Return the arrays of a group level that hold the exact statistics.
+
+    A change replaces a member with an array of shape (bins, channels), or
+    (bins, channels, 2) for minmax.
+    """
+    columns = [_level(samples[:, k], width) for k in range(samples.shape[1])]
+    members = {
+        name: np.stack([getattr(column, name)[:] for column in columns], axis=1)
+        for name in ("count", "minmax", "mean", "var")
+    }
+    members.update(changes)
+    return LevelArrays(
+        path="0/1",
+        width=width,
+        count=_array(members["count"]),
+        minmax=_array(members["minmax"]),
+        mean=_array(members["mean"]),
+        var=_array(members["var"]),
+    )
+
+
+def test_a_group_level_that_holds_the_exact_statistics_has_no_findings():
+    samples = _group_samples(103)
+    levels = [_group_level(samples, 4), _group_level(samples, 16)]
+    assert check_continuous_levels(_array(samples), levels) == []
+
+
+def test_a_wrong_mean_in_one_column_of_a_group_names_the_column():
+    samples = _group_samples()
+    mean = _group_level(samples, 4).mean[:]
+    mean[5, 2] += 1.0
+    findings = check_continuous_levels(
+        _array(samples), [_group_level(samples, 4, mean=mean)]
+    )
+    assert [(f.path, f.section) for f in findings] == [("0/1/mean", "8.4")]
+    assert findings[0].message.startswith("column 2, bin 5 holds")
+    assert "1 bins differ" in findings[0].message
+
+
+def test_each_column_of_a_group_reports_its_own_mismatches():
+    samples = _group_samples()
+    count = _group_level(samples, 4).count[:]
+    count[3, 0] += 1
+    count[9, 0] += 1
+    count[1, 1] += 1
+    findings = check_continuous_levels(
+        _array(samples), [_group_level(samples, 4, count=count)]
+    )
+    assert [f.path for f in findings] == ["0/1/count", "0/1/count"]
+    assert findings[0].message.startswith("column 0, bin 3 holds")
+    assert "2 bins differ" in findings[0].message
+    assert findings[1].message.startswith("column 1, bin 1 holds")
+
+
+def test_a_wrong_minmax_of_a_group_is_found_in_a_later_block(monkeypatch):
+    monkeypatch.setattr(validate_full, "_BLOCK_ELEMENTS", 3 * 20)
+    samples = _group_samples(103)
+    minmax = _group_level(samples, 4).minmax[:]
+    minmax[24, 2, 1] += 1.0
+    findings = check_continuous_levels(
+        _array(samples), [_group_level(samples, 4, minmax=minmax)]
+    )
+    assert [f.path for f in findings] == ["0/1/minmax"]
+    assert findings[0].message.startswith("column 2, bin 24 holds")
+
+
+def test_a_rank_1_level_reports_no_column():
+    samples = _noisy()
+    count = _level(samples, 4).count[:]
+    count[0] += 1
+    findings = check_continuous_levels(
+        _array(samples), [_level(samples, 4, count=count)]
+    )
+    assert not findings[0].message.startswith("column")
+
+
+def test_raw_samples_of_a_group_outside_every_run_must_be_nan_in_each_column():
+    table = np.array([[0, 4, 0], [8, 4, 4000]], np.int64)
+    samples = np.full((12, _GROUP_COLUMNS), 1.0, np.float32)
+    samples[4:8] = np.nan
+    assert check_raw_outside_runs("0/raw", _array(samples), table) == []
+    samples[6, 1] = 0.0
+    samples[5, 2] = 0.0
+    samples[7, 2] = 0.0
+    findings = check_raw_outside_runs("0/raw", _array(samples), table)
+    assert [(f.path, f.section) for f in findings] == [("0/raw", "4.2")] * 2
+    assert findings[0].message.startswith("column 1: raw sample 6 lies outside")
+    assert findings[1].message.startswith("column 2: raw sample 5 lies outside")
 
 
 # Count levels.
