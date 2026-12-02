@@ -18,11 +18,12 @@ from tests.conftest import (
     RUNS_TABLE,
     group_samples,
     runs_samples,
+    single_group_attrs,
     write_group_bundle,
 )
 from tests.test_bundle import _ACQUIRE
 from timeseries_zarr import read_continuous
-from timeseries_zarr.attrs import continuous_channel_attrs, level_group_attrs
+from timeseries_zarr.attrs import level_group_attrs, root_attrs
 from timeseries_zarr.constants import (
     COUNT_KEY,
     MEAN_KEY,
@@ -38,12 +39,20 @@ from timeseries_zarr.read_continuous import (
     Bins,
     Level,
     Samples,
-    parse_continuous_channel,
     parse_continuous_group,
     plan_entries,
     read_planned,
 )
-from timeseries_zarr.zarr_io import descendants, fetch_rows, open_root
+from timeseries_zarr.shards import ChunkCodec
+from timeseries_zarr.zarr_io import (
+    consolidate,
+    create_array,
+    create_group_with_attrs,
+    descendants,
+    fetch_rows,
+    open_group,
+    open_root,
+)
 
 _HAND_RATE_HZ = 512.0
 _HAND_SAMPLES = 64
@@ -69,17 +78,10 @@ def _channel(location, key):
     groups, arrays = descendants(root)
     prefix = f"{key}/"
     attributes = groups[str(key)].attrs
-    if "channels" in attributes["tsz"]:
-        (channel,) = parse_continuous_group(
-            key, attributes, _below(groups, prefix), _below(arrays, prefix)
-        )
-        return channel
-    return parse_continuous_channel(
-        key,
-        attributes,
-        _below(groups, prefix),
-        _below(arrays, prefix),
+    (channel,) = parse_continuous_group(
+        key, attributes, _below(groups, prefix), _below(arrays, prefix)
     )
+    return channel
 
 
 def _hand_nodes(num_samples=_HAND_SAMPLES, levels=2, widths=None):
@@ -102,13 +104,25 @@ def _hand_nodes(num_samples=_HAND_SAMPLES, levels=2, widths=None):
 
 
 def _hand_attrs():
-    return continuous_channel_attrs(
-        "hand", "hand-0", _HAND_RATE_HZ, 0, "uV", None
-    )
+    return single_group_attrs("hand", "hand-0", _HAND_RATE_HZ, 0)
+
+
+def _column_node(path, data):
+    """Return data of a hand node with the channel axis of a group of one.
+
+    The raw array and each level member of nodes are written for one channel.
+    The runs table has no channel axis.
+    """
+    if path == RUNS_KEY or not isinstance(data, np.ndarray):
+        return data
+    return data.reshape(data.shape[:1] + (1,) + data.shape[1:])
 
 
 def _hand_build(nodes, attributes=None):
-    """Write nodes under channel 0 of a MemoryStore and return the root."""
+    """Write nodes under group 0 of a MemoryStore and return the root.
+
+    Each array of nodes holds one channel, and the build adds the channel axis.
+    """
     root = zarr.open_group(MemoryStore(), mode="w", zarr_format=3)
     channel = root.create_group(
         "0", attributes=_hand_attrs() if attributes is None else attributes
@@ -118,15 +132,16 @@ def _hand_build(nodes, attributes=None):
         if isinstance(node, dict):
             channel.create_group(path, attributes=node)
         else:
-            channel.create_array(path, data=node)
+            channel.create_array(path, data=_column_node(path, node))
     return root
 
 
 def _hand_parse(nodes, attributes=None):
-    """Write nodes under channel 0 of a MemoryStore and parse the channel."""
+    """Write nodes under group 0 of a MemoryStore and parse its channel."""
     channel = _hand_build(nodes, attributes)["0"]
     groups, arrays = descendants(channel)
-    return parse_continuous_channel(0, channel.attrs, groups, arrays)
+    (parsed,) = parse_continuous_group(0, channel.attrs, groups, arrays)
+    return parsed
 
 
 # Parsed fields
@@ -280,7 +295,7 @@ def test_raw_read_equals_a_direct_zarr_slice(odd_bundle):
     direct = zarr.open_group(odd_bundle, mode="r")["2/raw"]
     assert (samples.first, stop) == (153, 512)
     np.testing.assert_array_equal(
-        samples.values, np.asarray(direct[samples.first : stop])
+        samples.values, np.asarray(direct[samples.first : stop, 0])
     )
 
 
@@ -311,9 +326,7 @@ def test_read_snaps_a_window_on_an_offset_channel_to_whole_samples(
 
 
 def test_read_places_30_khz_samples_and_bins_on_the_exact_grid():
-    attributes = continuous_channel_attrs(
-        "fast", "fast-0", 30_000.0, 0, "uV", None
-    )
+    attributes = single_group_attrs("fast", "fast-0", 30_000.0, 0)
     nodes = {
         RAW_KEY: np.zeros(300, np.float32),
         "1": level_group_attrs(level_period_us(30_000.0, 4)),
@@ -327,9 +340,7 @@ def test_read_places_30_khz_samples_and_bins_on_the_exact_grid():
 
 def test_read_times_follow_the_evaluation_order_of_the_spec():
     rate_hz = 24414.0625
-    attributes = continuous_channel_attrs(
-        "fast", "fast-0", rate_hz, 250, "uV", None
-    )
+    attributes = single_group_attrs("fast", "fast-0", rate_hz, 250)
     nodes = {
         RAW_KEY: np.zeros(5000, np.float32),
         "1": level_group_attrs(level_period_us(rate_hz, 4)),
@@ -392,12 +403,12 @@ def test_level_read_returns_bins_from_the_minmax_columns(odd_bundle):
     assert isinstance(bins, Bins)
     assert (bins.level, bins.offset_us, first, stop) == (1, 0, 38, 128)
     assert bins.period_us == level_period_us(ODD_RATE_HZ, 4)
-    minmax = np.asarray(direct[MINMAX_KEY][first:stop])
+    minmax = np.asarray(direct[MINMAX_KEY][first:stop, 0])
     np.testing.assert_array_equal(bins.min, minmax[:, 0])
     np.testing.assert_array_equal(bins.max, minmax[:, 1])
     for name in (MEAN_KEY, VAR_KEY, COUNT_KEY):
         np.testing.assert_array_equal(
-            getattr(bins, name), np.asarray(direct[name][first:stop])
+            getattr(bins, name), np.asarray(direct[name][first:stop, 0])
         )
 
 
@@ -872,7 +883,7 @@ def test_parse_rejects_a_period_outside_the_tolerance(excess):
         level_period_us(_HAND_RATE_HZ, 4) * (1 + excess)
     )
     with pytest.raises(
-        ValueError, match=r"channel 0 level 1: tsz\.period_us must be"
+        ValueError, match=r"channel group 0 level 1: tsz\.period_us must be"
     ):
         _hand_parse(nodes)
 
@@ -880,9 +891,7 @@ def test_parse_rejects_a_period_outside_the_tolerance(excess):
 def _hand_parse_30_khz(stated_us):
     nodes = _hand_nodes(levels=0)
     nodes["1"] = level_group_attrs(stated_us)
-    attributes = continuous_channel_attrs(
-        "hand", "hand-0", 30_000.0, 0, "uV", None
-    )
+    attributes = single_group_attrs("hand", "hand-0", 30_000.0, 0)
     nodes["1/minmax"] = np.zeros((level_bins(_HAND_SAMPLES, 4), 2), np.float32)
     return _hand_parse(nodes, attributes)
 
@@ -925,7 +934,7 @@ def test_parse_rejects_a_period_that_is_not_a_whole_number_of_samples():
     nodes = _hand_nodes(levels=1)
     nodes["1"] = level_group_attrs(2.5e6 / _HAND_RATE_HZ)
     message = (
-        "channel 0 level 1: tsz.period_us must be a whole number of "
+        "channel group 0 level 1: tsz.period_us must be a whole number of "
         "samples, from 2 to 4294967295, at rate_hz 512.0, within 1e-12 "
         "relative, got 4882.8125"
     )
@@ -937,7 +946,7 @@ def test_parse_rejects_a_level_one_sample_wide():
     nodes = _hand_nodes(levels=1)
     nodes["1"] = level_group_attrs(1e6 / _HAND_RATE_HZ)
     message = (
-        "channel 0 level 1: tsz.period_us must be a whole number of "
+        "channel group 0 level 1: tsz.period_us must be a whole number of "
         "samples, from 2 to 4294967295, at rate_hz 512.0, within 1e-12 "
         "relative, got 1953.125"
     )
@@ -947,7 +956,7 @@ def test_parse_rejects_a_level_one_sample_wide():
 
 def test_parse_rejects_a_level_that_is_not_a_multiple_of_the_level_below():
     message = (
-        "channel 0 level 2: tsz.period_us must be an integer multiple of "
+        "channel group 0 level 2: tsz.period_us must be an integer multiple of "
         "level 1's 7812.5, at least 2 times it, got 11718.75"
     )
     with pytest.raises(ValueError, match=re.escape(message)):
@@ -956,7 +965,7 @@ def test_parse_rejects_a_level_that_is_not_a_multiple_of_the_level_below():
 
 def test_parse_rejects_a_level_as_wide_as_the_level_below():
     message = (
-        "channel 0 level 2: tsz.period_us must be an integer multiple of "
+        "channel group 0 level 2: tsz.period_us must be an integer multiple of "
         "level 1's 7812.5, at least 2 times it, got 7812.5"
     )
     with pytest.raises(ValueError, match=re.escape(message)):
@@ -977,14 +986,19 @@ def test_parse_counts_a_short_last_bin():
 def test_parse_rejects_channel_attributes_without_rate_hz():
     attributes = _hand_attrs()
     del attributes[TSZ_KEY]["rate_hz"]
-    with pytest.raises(ValueError, match=r"channel 0: tsz\.rate_hz is missing"):
+    with pytest.raises(
+        ValueError, match=r"channel group 0: tsz\.rate_hz is missing"
+    ):
         _hand_parse(_hand_nodes(), attributes)
 
 
 def test_parse_rejects_a_channel_without_raw():
     nodes = _hand_nodes()
     del nodes[RAW_KEY]
-    message = "channel 0: raw is missing; it must be a rank-1 floating-point"
+    message = (
+        "channel group 0: raw is missing; it must be a floating-point array "
+        "of shape (samples, channels)"
+    )
     with pytest.raises(ValueError, match=re.escape(message)):
         _hand_parse(nodes)
 
@@ -992,22 +1006,23 @@ def test_parse_rejects_a_channel_without_raw():
 def test_parse_rejects_a_group_named_raw():
     nodes = _hand_nodes()
     nodes[RAW_KEY] = {}
-    with pytest.raises(ValueError, match="channel 0: raw is missing"):
+    with pytest.raises(ValueError, match="channel group 0: raw is missing"):
         _hand_parse(nodes)
 
 
 @pytest.mark.parametrize(
     ("data", "found"),
     [
-        (np.zeros((64, 2), np.float32), "shape (64, 2) and dtype float32"),
-        (np.zeros(64, np.int16), "shape (64,) and dtype int16"),
+        (np.zeros((64, 2), np.float32), "shape (64, 1, 2) and dtype float32"),
+        (np.zeros(64, np.int16), "shape (64, 1) and dtype int16"),
     ],
 )
-def test_parse_rejects_raw_that_is_not_rank_1_floating_point(data, found):
+def test_parse_rejects_raw_that_is_not_a_floating_point_column(data, found):
     nodes = _hand_nodes()
     nodes[RAW_KEY] = data
     message = (
-        f"channel 0: raw must be a rank-1 floating-point array, got {found}"
+        "channel group 0: raw must be a floating-point array of shape "
+        f"(samples, channels), got {found}"
     )
     with pytest.raises(ValueError, match=re.escape(message)):
         _hand_parse(nodes)
@@ -1017,8 +1032,8 @@ def test_parse_rejects_a_level_stored_as_an_array():
     nodes = _hand_nodes()
     nodes["3"] = np.zeros((1, 2), np.float32)
     message = (
-        "channel 0: level 3 is an array; a level must be a group that holds "
-        "minmax"
+        "channel group 0: level 3 is an array; a level must be a group that "
+        "holds minmax"
     )
     with pytest.raises(ValueError, match=re.escape(message)):
         _hand_parse(nodes)
@@ -1033,7 +1048,8 @@ def test_parse_rejects_levels_with_a_gap(missing, found):
         del nodes[level]
         del nodes[f"{level}/{MINMAX_KEY}"]
     message = (
-        f"channel 0: levels must be numbered from 1 with no gap, got {found}"
+        "channel group 0: levels must be numbered from 1 with no gap, got "
+        f"{found}"
     )
     with pytest.raises(ValueError, match=re.escape(message)):
         _hand_parse(nodes)
@@ -1043,7 +1059,7 @@ def test_parse_rejects_a_level_without_period_us():
     nodes = _hand_nodes()
     nodes["2"] = {TSZ_KEY: {}}
     with pytest.raises(
-        ValueError, match=r"channel 0 level 2: tsz\.period_us is missing"
+        ValueError, match=r"channel group 0 level 2: tsz\.period_us is missing"
     ):
         _hand_parse(nodes)
 
@@ -1052,7 +1068,7 @@ def test_parse_rejects_a_period_that_does_not_match_the_rate():
     nodes = _hand_nodes()
     nodes["2"] = level_group_attrs(31_281.25)
     message = (
-        "channel 0 level 2: tsz.period_us must be a whole number of "
+        "channel group 0 level 2: tsz.period_us must be a whole number of "
         "samples, from 2 to 4294967295, at rate_hz 512.0, within 1e-12 "
         "relative, got 31281.25"
     )
@@ -1064,8 +1080,8 @@ def test_parse_rejects_a_level_without_minmax():
     nodes = _hand_nodes()
     del nodes[f"1/{MINMAX_KEY}"]
     message = (
-        "channel 0 level 1: minmax is missing; it must be a floating-point "
-        "array of shape (16, 2)"
+        "channel group 0 level 1: minmax is missing; it must be a "
+        "floating-point array of shape (16, 1, 2)"
     )
     with pytest.raises(ValueError, match=re.escape(message)):
         _hand_parse(nodes)
@@ -1077,50 +1093,58 @@ def test_parse_rejects_a_level_without_minmax():
         (
             MINMAX_KEY,
             np.zeros((15, 2), np.float32),
-            "a floating-point array of shape (16, 2)",
+            "a floating-point array of shape (16, 1, 2)",
         ),
         (
             MINMAX_KEY,
             np.zeros((16, 3), np.float32),
-            "a floating-point array of shape (16, 2)",
+            "a floating-point array of shape (16, 1, 2)",
         ),
         (
             MINMAX_KEY,
             np.zeros(16, np.float32),
-            "a floating-point array of shape (16, 2)",
+            "a floating-point array of shape (16, 1, 2)",
         ),
         (
             MINMAX_KEY,
             np.zeros((16, 2), np.int32),
-            "a floating-point array of shape (16, 2)",
+            "a floating-point array of shape (16, 1, 2)",
         ),
         (
             MEAN_KEY,
             np.zeros(15, np.float32),
-            "a floating-point array of shape (16,)",
+            "a floating-point array of shape (16, 1)",
         ),
         (
             MEAN_KEY,
             np.zeros((16, 1), np.float32),
-            "a floating-point array of shape (16,)",
+            "a floating-point array of shape (16, 1)",
         ),
         (
             VAR_KEY,
             np.zeros(16, np.int32),
-            "a floating-point array of shape (16,)",
+            "a floating-point array of shape (16, 1)",
         ),
         (
             VAR_KEY,
             np.zeros(17, np.float32),
-            "a floating-point array of shape (16,)",
+            "a floating-point array of shape (16, 1)",
         ),
         (
             COUNT_KEY,
             np.zeros(16, np.float32),
-            "an integer array of shape (16,)",
+            "an integer array of shape (16, 1)",
         ),
-        (COUNT_KEY, np.zeros(16, np.bool_), "an integer array of shape (16,)"),
-        (COUNT_KEY, np.zeros(15, np.uint32), "an integer array of shape (16,)"),
+        (
+            COUNT_KEY,
+            np.zeros(16, np.bool_),
+            "an integer array of shape (16, 1)",
+        ),
+        (
+            COUNT_KEY,
+            np.zeros(15, np.uint32),
+            "an integer array of shape (16, 1)",
+        ),
     ],
 )
 def test_parse_rejects_a_member_of_the_wrong_shape_or_dtype_kind(
@@ -1129,8 +1153,8 @@ def test_parse_rejects_a_member_of_the_wrong_shape_or_dtype_kind(
     nodes = _hand_nodes()
     nodes[f"1/{name}"] = data
     message = (
-        f"channel 0 level 1: {name} must be {expected}, got shape "
-        f"{data.shape} and dtype {data.dtype}"
+        f"channel group 0 level 1: {name} must be {expected}, got shape "
+        f"{_column_node(name, data).shape} and dtype {data.dtype}"
     )
     with pytest.raises(ValueError, match=re.escape(message)):
         _hand_parse(nodes)
@@ -1169,9 +1193,7 @@ def _gap_nodes(rows=_GAP_ROWS, raw=None, runs=True):
 
 
 def _gap_attrs(offset_us=0):
-    return continuous_channel_attrs(
-        "gap", "gap-0", _GAP_RATE_HZ, offset_us, "uV", None
-    )
+    return single_group_attrs("gap", "gap-0", _GAP_RATE_HZ, offset_us)
 
 
 def _gap_channel(**options):
@@ -1233,9 +1255,7 @@ def test_sample_times_of_runs_follow_the_evaluation_order_of_the_spec():
     rate_hz = 30_000.0
     raw = np.zeros(400, np.float32)
     raw[200:260] = np.nan
-    attributes = continuous_channel_attrs(
-        "fast", "fast-0", rate_hz, 0, "uV", None
-    )
+    attributes = single_group_attrs("fast", "fast-0", rate_hz, 0)
     nodes = {
         RAW_KEY: raw,
         RUNS_KEY: np.array([[0, 200, 0], [260, 140, 8690]], dtype=np.int64),
@@ -1365,8 +1385,8 @@ def test_a_runs_array_of_the_wrong_dtype_fails_at_parse():
     nodes[RUNS_KEY] = np.array(_GAP_ROWS, dtype=np.int32)
     with pytest.raises(
         ValueError,
-        match=r"channel 0: runs must be an int64 array of shape \(runs, 3\) "
-        r"with at least 1 run, got shape \(2, 3\) and dtype int32",
+        match=r"channel group 0: runs must be an int64 array of shape "
+        r"\(runs, 3\) with at least 1 run, got shape \(2, 3\) and dtype int32",
     ):
         _hand_parse(nodes, _gap_attrs())
 
@@ -1384,7 +1404,9 @@ def test_a_runs_array_of_the_wrong_dtype_fails_at_parse():
 def test_a_runs_array_of_the_wrong_shape_fails_at_parse(table):
     nodes = _gap_nodes()
     nodes[RUNS_KEY] = table
-    with pytest.raises(ValueError, match="channel 0: runs must be an int64"):
+    with pytest.raises(
+        ValueError, match="channel group 0: runs must be an int64"
+    ):
         _hand_parse(nodes, _gap_attrs())
 
 
@@ -1627,14 +1649,38 @@ def test_parse_continuous_group_numbers_channels_from_the_group_name(
     assert {channel.group for channel in channels} == {7}
 
 
-def test_parse_continuous_group_rejects_a_rank_1_raw(group_path):
+def _rank_1_nodes():
+    """Return the nodes of a group whose raw array has one axis."""
+    root = zarr.open_group(MemoryStore(), mode="w", zarr_format=3)
+    group = root.create_group("0", attributes=_hand_attrs())
+    group.create_array(RAW_KEY, data=np.zeros(64, np.float32))
+    return descendants(group)
+
+
+def test_parse_continuous_group_rejects_a_rank_1_raw_and_names_the_rewrite(
+    group_path,
+):
     attributes, groups, arrays = _group_nodes(group_path, "0")
-    channel = _hand_build(_hand_nodes())["0"]
-    _, hand_arrays = descendants(channel)
-    with pytest.raises(ValueError, match=r"channel group 0: raw must be"):
+    _, hand_arrays = _rank_1_nodes()
+    message = (
+        "channel group 0: raw has shape (64,); raw must have shape "
+        "(samples, channels) with one column per channel. A rank-1 raw "
+        "comes from a bundle written before continuous groups. Write the "
+        "bundle again from its source."
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
         parse_continuous_group(
             0, attributes, groups, {**arrays, RAW_KEY: hand_arrays[RAW_KEY]}
         )
+
+
+def test_parse_continuous_group_rejects_a_rank_1_raw_without_channels():
+    groups, arrays = _rank_1_nodes()
+    attributes = {
+        TSZ_KEY: {"kind": "continuous", "name": "old", "rate_hz": 512.0}
+    }
+    with pytest.raises(ValueError, match=r"raw has shape \(64,\); raw must"):
+        parse_continuous_group(0, attributes, groups, arrays)
 
 
 def test_parse_continuous_group_rejects_channels_that_miss_the_arrays(
@@ -1658,14 +1704,33 @@ def test_parse_continuous_group_rejects_channels_that_miss_the_arrays(
         parse_continuous_group(0, attributes, groups, arrays)
 
 
-def test_parse_continuous_channel_wraps_the_arrays_of_a_rank_1_group(
+def test_parse_continuous_group_wraps_the_arrays_of_a_group_of_one(
     odd_bundle,
 ):
     channel = _channel(odd_bundle, 2)
     assert (channel.group, channel.column) == (2, 0)
-    assert channel.raw.column is None
-    assert channel.levels[1].minmax.column is None
+    assert channel.raw.column == 0
+    assert channel.levels[1].minmax.column == 0
     assert channel.levels[1].minmax.shape == (750, 2)
+
+
+def test_open_bundle_rejects_a_rank_1_raw_and_names_the_rewrite(tmp_path):
+    path = tmp_path / "bundle"
+    root = open_group(path, root_attrs())
+    group = create_group_with_attrs(root, "0", _hand_attrs())
+    create_array(
+        group,
+        RAW_KEY,
+        (64,),
+        np.dtype(np.float32),
+        (64,),
+        (64,),
+        {},
+        ChunkCodec("zstd", 3),
+    )
+    consolidate(root)
+    with pytest.raises(ValueError, match=r"channel group 0: raw has shape"):
+        open_bundle(path)
 
 
 @pytest.mark.parametrize(("number", "name"), [(0, RAW_KEY), (1, MINMAX_KEY)])

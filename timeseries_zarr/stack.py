@@ -35,7 +35,6 @@ from timeseries_zarr.read_continuous import (
     check_raw_rows,
     member_arrays,
     plan_entries,
-    read_planned,
 )
 from timeseries_zarr.windows import (
     grid_time_axis,
@@ -66,7 +65,7 @@ _MEMBER_ARRAYS: Final[dict[BinMember, tuple[str, int | None]]] = {
     "var": (VAR_KEY, None),
     "count": (COUNT_KEY, None),
 }
-"""Array of a level and its column, or None for a rank-1 array, per member."""
+"""Array of a level and its (min, max) column, or None, per member."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -281,30 +280,25 @@ def _check_max_workers(max_workers: SupportsIndex) -> int:
 
 def _plan_reads(
     plans: Sequence[EntryPlan],
-) -> tuple[list[RowsRequest], list[tuple[int, int | None]]]:
+) -> tuple[list[RowsRequest], list[tuple[int, int]]]:
     """Return the store reads of plans and where each plan finds its rows.
 
-    A plan on an array without a channel axis is one read. The plans on one
-    array of a group with the same rows share one read for each run of
+    The plans on one array with the same rows share one read for each run of
     consecutive channels.
 
     Returns:
         The requests, and for each plan the index of its request and the
-        position of its channel within the request. The position is None for
-        a request that holds one channel.
+        position of its channel within the request.
     """
     requests: list[RowsRequest] = []
-    sources: list[tuple[int, int | None]] = [(0, None)] * len(plans)
+    sources: list[tuple[int, int]] = [(0, 0)] * len(plans)
     # Each key maps to the (channel, plan position) pairs of one block of rows.
     blocks: dict[tuple[int, int, int], list[tuple[int, int]]] = {}
     for position, plan in enumerate(plans):
         column = plan.array.column
-        if column is None:
-            sources[position] = (len(requests), None)
-            requests.append((plan.array, plan.first, plan.stop))
-        else:
-            key = (id(plan.array.array), plan.first, plan.stop)
-            blocks.setdefault(key, []).append((column, position))
+        assert column is not None
+        key = (id(plan.array.array), plan.first, plan.stop)
+        blocks.setdefault(key, []).append((column, position))
     for members in blocks.values():
         runs: list[list[tuple[int, int]]] = []
         for column, position in sorted(members):
@@ -377,18 +371,8 @@ def stack_channels(
     requests, sources = _plan_reads(plans)
     fetches = fetch_rows(requests)
 
-    # A request that holds one channel decodes through read_planned.
-    owners = {
-        index: position
-        for position, (index, offset) in enumerate(sources)
-        if offset is None
-    }
-
     def decode(index: int) -> npt.NDArray[Any]:
         fetch = fetches[index]
-        position = owners.get(index)
-        if position is not None:
-            return read_planned(channels[position], plans[position], fetch)[2]
         match requests[index]:
             case (array, start, stop, first, last):
                 return read_columns(array, start, stop, first, last, fetch)
@@ -406,11 +390,9 @@ def stack_channels(
     for channel, plan, (index, offset) in zip(
         channels, plans, sources, strict=True
     ):
-        entries = decoded[index]
-        if offset is not None:
-            entries = entries[:, offset]
-            if number == 0:
-                check_raw_rows(channel, plan.first, entries)
+        entries = decoded[index][:, offset]
+        if number == 0:
+            check_raw_rows(channel, plan.first, entries)
         if column is not None:
             entries = entries[:, column]
         results.append((plan.first, plan.samples_per_bin, entries))

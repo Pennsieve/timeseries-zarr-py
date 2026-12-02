@@ -20,7 +20,7 @@ from timeseries_zarr import read_continuous, stack, zarr_io
 from timeseries_zarr.convert import CHANNEL_DIMENSION, TIME_COLUMN
 from timeseries_zarr.extras import missing_extra_message
 from timeseries_zarr.read_bundle import open_bundle
-from timeseries_zarr.read_continuous import parse_continuous_channel
+from timeseries_zarr.read_continuous import parse_continuous_group
 from timeseries_zarr.stack import Stack, check_shared_grid, stack_channels
 from timeseries_zarr.zarr_io import descendants
 
@@ -286,7 +286,8 @@ def _hand_channel(index, widths):
     """Return a 512 Hz channel whose levels fold widths samples per bin."""
     channel = _hand_build(_hand_nodes(widths=widths))["0"]
     groups, arrays = descendants(channel)
-    return parse_continuous_channel(index, channel.attrs, groups, arrays)
+    (parsed,) = parse_continuous_group(index, channel.attrs, groups, arrays)
+    return parsed
 
 
 def test_stack_rejects_channels_whose_level_widths_differ():
@@ -758,7 +759,7 @@ def grouped(tmp_path_factory):
     """Open a bundle of groups 0 and 4, event channel 3, and channel 6."""
     path = tmp_path_factory.mktemp("grouped") / "bundle"
     return open_bundle(
-        write_group_bundle(path, channels=3, second=2, old_form=True)
+        write_group_bundle(path, channels=3, second=2, plain=True)
     )
 
 
@@ -814,13 +815,11 @@ def test_stack_reads_two_groups_on_one_grid(grouped, block_reads, max_workers):
     assert sorted(block_reads) == [("0/raw", 0, 2), ("4/raw", 0, 2)]
 
 
-def test_stack_reads_a_group_and_a_channel_of_the_rank_1_form(
-    grouped, block_reads
-):
+def test_stack_reads_a_group_and_a_group_of_one_channel(grouped, block_reads):
     result = grouped.stack([6, 2, 1])
     expected = [_BY_INDEX[index] for index in (6, 2, 1)]
     np.testing.assert_array_equal(result.values, np.stack(expected))
-    assert block_reads == [("0/raw", 1, 3)]
+    assert sorted(block_reads) == [("0/raw", 1, 3), ("6/raw", 0, 1)]
 
 
 @pytest.mark.parametrize("member", ["min", "max", "mean", "var", "count"])
@@ -859,7 +858,7 @@ def test_stack_of_a_group_does_not_depend_on_max_workers(grouped):
     _assert_same_stack(threaded, serial)
 
 
-def test_stack_of_a_group_still_rejects_a_level_a_channel_lacks(grouped):
+def test_stack_rejects_a_level_that_a_channel_of_another_group_lacks(grouped):
     with pytest.raises(ValueError, match="channel 6 has no level 2"):
         grouped.stack([0, 6], level=2, member="min")
 

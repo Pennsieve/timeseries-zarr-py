@@ -1171,7 +1171,7 @@ def test_bundle_sources_keeps_a_group_source_at_its_first_kept_channel(
     tmp_path,
 ):
     bundle = open_bundle(
-        write_group_bundle(tmp_path / "group", second=2, old_form=True)
+        write_group_bundle(tmp_path / "group", second=2, plain=True)
     )
     continuous, _ = bundle_sources(bundle, [1, 2, 4, 5, 6])
     assert [type(source) for source in continuous] == [

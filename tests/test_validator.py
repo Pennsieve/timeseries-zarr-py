@@ -78,6 +78,23 @@ def tsz(**fields):
     return change
 
 
+def channel_tsz(**fields):
+    """Return a change that sets keys of the first channel object.
+
+    None deletes a key.
+    """
+
+    def change(node):
+        target = node["attributes"]["tsz"]["channels"][0]
+        for key, value in fields.items():
+            if value is None:
+                del target[key]
+            else:
+                target[key] = value
+
+    return change
+
+
 def top(**fields):
     """Return a change that sets keys of the node itself."""
 
@@ -368,7 +385,7 @@ def test_the_root_version_is_checked(bundle, version, section, fragment):
 
 def test_an_unsupported_minor_version_does_not_stop_the_other_checks(bundle):
     edit_root(bundle, tsz(version="1.1"))
-    edit(bundle, "0", tsz(unit=5))
+    edit(bundle, "0", channel_tsz(unit=5))
     findings = validate_bundle(bundle)
     assert [f.section for f in findings if f.path == ""] == ["9"]
     assert_contains(findings, "0", "6.3", "unit")
@@ -461,15 +478,30 @@ def test_a_name_with_a_leading_zero_is_not_a_channel(bundle):
     [
         ("0", tsz(kind="spectral"), "6.3", "tsz.kind"),
         ("0", tsz(kind=None), "6.3", "tsz.kind"),
-        ("0", tsz(name=None), "6.3", "tsz.name is required"),
-        ("0", tsz(name=7), "6.3", "tsz.name must be a string"),
-        ("0", tsz(id=7), "6.3", "tsz.id must be a string"),
-        ("0", tsz(unit=None), "6.3", "tsz.unit is required"),
+        (
+            "0",
+            channel_tsz(name=None),
+            "6.3",
+            "tsz.channels[0].name is required",
+        ),
+        (
+            "0",
+            channel_tsz(name=7),
+            "6.3",
+            "tsz.channels[0].name must be a string",
+        ),
+        ("0", channel_tsz(id=7), "6.3", "tsz.channels[0].id must be a string"),
+        (
+            "0",
+            channel_tsz(unit=None),
+            "6.3",
+            "tsz.channels[0].unit is required",
+        ),
         ("0", tsz(rate_hz=0), "6.3", "tsz.rate_hz"),
         ("0", tsz(rate_hz="512"), "6.3", "tsz.rate_hz"),
         ("0", tsz(rate_hz=True), "6.3", "tsz.rate_hz"),
         ("0", tsz(rate_hz=None), "6.3", "tsz.rate_hz"),
-        ("0", tsz(provenance=[1]), "6.3", "tsz.provenance"),
+        ("0", channel_tsz(provenance=[1]), "6.3", "tsz.channels[0].provenance"),
         ("2", tsz(unit=3), "6.3", "tsz.unit must be a string"),
         ("2", tsz(label_names=[]), "5.3", "at least 1 string"),
         ("2", tsz(label_names=["a", 1]), "5.3", "at least 1 string"),
@@ -711,7 +743,7 @@ def test_a_node_that_should_be_an_array_is_a_finding(bundle):
             top(
                 chunk_grid={
                     "name": "regular",
-                    "configuration": {"chunk_shape": [1, 1]},
+                    "configuration": {"chunk_shape": [1024]},
                 }
             ),
             "7.1",
@@ -1197,7 +1229,7 @@ def test_other_values_are_not_rfc_3339_datetimes(value):
 
 
 def test_full_validation_reports_a_wrong_mean(bundle):
-    write_array(bundle, "0/1/mean", 0, 5000.0)
+    write_array(bundle, "0/1/mean", (0, 0), 5000.0)
     assert validate_bundle(bundle) == []
     assert_findings(
         validate_bundle(bundle, full=True), ("0/1/mean", "8.4", "bin 0")
@@ -1205,14 +1237,14 @@ def test_full_validation_reports_a_wrong_mean(bundle):
 
 
 def test_full_validation_reports_a_wrong_variance(bundle):
-    write_array(bundle, "0/1/var", 7, 1e6)
+    write_array(bundle, "0/1/var", (7, 0), 1e6)
     assert_findings(
         validate_bundle(bundle, full=True), ("0/1/var", "8.4", "bin 7")
     )
 
 
 def test_full_validation_reports_a_wrong_count(bundle):
-    write_array(bundle, "0/1/count", 3, 9)
+    write_array(bundle, "0/1/count", (3, 0), 9)
     assert_findings(
         validate_bundle(bundle, full=True),
         ("0/1/count", "8.4", "bin 3 holds 9"),
@@ -1220,14 +1252,14 @@ def test_full_validation_reports_a_wrong_count(bundle):
 
 
 def test_full_validation_reports_a_wrong_minmax(bundle):
-    write_array(bundle, "0/2/minmax", (1, 1), 1e9)
+    write_array(bundle, "0/2/minmax", (1, 0, 1), 1e9)
     assert_findings(
         validate_bundle(bundle, full=True), ("0/2/minmax", "8.4", "bin 1")
     )
 
 
 def test_full_validation_reports_a_non_nan_sample_outside_a_run(bundle):
-    write_array(bundle, "0/raw", 450, 1.0)
+    write_array(bundle, "0/raw", (450, 0), 1.0)
     findings = validate_bundle(bundle, full=True)
     assert_contains(findings, "0/raw", "4.2", "sample 450")
 
@@ -1298,9 +1330,11 @@ def group(group_source, tmp_path):
     return destination
 
 
-def test_a_bundle_of_groups_and_a_rank_1_channel_has_no_findings(tmp_path):
+def test_a_bundle_of_groups_and_a_group_of_one_channel_has_no_findings(
+    tmp_path,
+):
     path = write_group_bundle(
-        tmp_path / "bundle", channels=3, with_runs=True, second=2, old_form=True
+        tmp_path / "bundle", channels=3, with_runs=True, second=2, plain=True
     )
     assert validate_bundle(path) == []
 

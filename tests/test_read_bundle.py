@@ -1069,15 +1069,15 @@ def test_open_bundle_counts_the_channels_of_a_group_for_the_channels_width(
     assert list(bundle.continuous) == list(range(1, 9))
 
 
-def test_open_bundle_reads_a_group_beside_a_channel_in_the_rank_1_form(
+def test_open_bundle_reads_a_group_beside_a_group_of_one_channel(
     tmp_path,
 ):
-    path = write_group_bundle(tmp_path / "bundle", old_form=True)
+    path = write_group_bundle(tmp_path / "bundle", plain=True)
     bundle = open_bundle(path)
     assert list(bundle.channels) == [0, 1, 2, 3, 4]
     plain = bundle.continuous[4]
     assert (plain.group, plain.column) == (4, 0)
-    assert plain.raw.column is None
+    assert plain.raw.column == 0
     assert bundle.continuous[2].raw.column == 2
     assert bundle.events[3].channels.shape == (3, 1)
 

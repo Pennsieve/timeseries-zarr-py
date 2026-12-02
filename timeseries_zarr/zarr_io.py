@@ -823,16 +823,14 @@ class _DirectPlan:
 class ChannelArray:
     """The rows of one channel of an array, read through read_rows.
 
-    With a column, the array has a channel axis as axis 1. Indexing reads the
-    rows of the channel and drops that axis, so a (rows, channels) array gives
-    a vector and a (rows, channels, 2) array gives (rows, 2). Without a column,
-    the array holds one channel and has no channel axis, and indexing reads it
-    whole.
+    The array has a channel axis as axis 1. Indexing reads the rows of the
+    channel and drops that axis, so a (rows, channels) array gives a vector
+    and a (rows, channels, 2) array gives (rows, 2).
 
     Attributes:
         array: The array that holds the channel.
-        column: The index of the channel along axis 1. None for an array
-            that holds one channel and has no channel axis.
+        column: The index of the channel along axis 1. None for a rank-1
+            array, which holds one channel and has no channel axis.
     """
 
     array: ZarrArray
@@ -842,18 +840,17 @@ class ChannelArray:
         """Check that column names a channel of array.
 
         Raises:
-            ValueError: If a rank-1 array has a column, or if a column lies
-                outside the channel axis of its array.
+            ValueError: If a rank-1 array has a column, or if another array has
+                no column or a column outside its channel axis.
         """
         shape = self.array.shape
-        if self.column is None:
-            return
         if len(shape) == 1:
-            raise ValueError(
-                f"{self.array.path} has shape {shape} and no channel "
-                f"axis, got column {self.column}"
-            )
-        if not 0 <= self.column < shape[1]:
+            if self.column is not None:
+                raise ValueError(
+                    f"{self.array.path} has shape {shape} and no channel "
+                    f"axis, got column {self.column}"
+                )
+        elif self.column is None or not 0 <= self.column < shape[1]:
             raise ValueError(
                 f"{self.array.path} has shape {shape}; column {self.column} "
                 "is not an index along axis 1"

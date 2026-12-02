@@ -29,7 +29,8 @@ import zarr
 from zarr.core.common import JSON
 
 from timeseries_zarr.attrs import (
-    continuous_channel_attrs,
+    GroupChannelAttrs,
+    continuous_group_attrs,
     event_channel_attrs,
     level_group_attrs,
     root_attrs,
@@ -533,13 +534,15 @@ def _write_array(
 def _write_raw_channel(
     root: ZarrGroup, index: int, grid: npt.NDArray[np.float32], name: str
 ) -> Entry:
-    """Write a continuous channel that holds raw and no level, and describe it."""
+    """Write a continuous group of one channel that holds raw and no level."""
     channel = create_group_with_attrs(
         root,
         str(index),
-        continuous_channel_attrs(name, name, RATE_1KHZ, 0, "uV", None),
+        continuous_group_attrs(
+            RATE_1KHZ, 0, [GroupChannelAttrs(name, name, "uV", None)]
+        ),
     )
-    _write_array(channel, "raw", grid, ("time",))
+    _write_array(channel, "raw", grid[:, np.newaxis], ("time", "channel"))
     return _continuous_entry(
         index, grid, name=name, rate_hz=RATE_1KHZ, widths=()
     )
@@ -907,7 +910,12 @@ def _build_extension(out: Path) -> Entry:
     level = _child_group(channel, "1")
     _add_tsz_key(level, "future_key", 7)
     bins = -(-int(grid.shape[0]) // FACTOR)
-    _write_array(level, "median", np.zeros(bins, dtype=np.float32), ("time",))
+    _write_array(
+        level,
+        "median",
+        np.zeros((bins, 1), dtype=np.float32),
+        ("time", "channel"),
+    )
     create_group_with_attrs(channel, "notes", {"tsz": {"kind": "note"}})
     create_group_with_attrs(root, "montages", {"montage": {"pairs": [[0, 1]]}})
     index = np.arange(8)

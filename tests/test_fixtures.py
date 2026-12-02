@@ -197,24 +197,24 @@ def test_memory_store_places_files_at_the_root_by_default(mixed_bundle):
 
 _ODD_TREE = {
     "0": None,
-    "0/raw": ((1001,), np.float32),
+    "0/raw": ((1001, 1), np.float32),
     "0/1": None,
-    "0/1/minmax": ((251, 2), np.float32),
-    "0/1/median": ((251,), np.float32),
+    "0/1/minmax": ((251, 1, 2), np.float32),
+    "0/1/median": ((251, 1), np.float32),
     "0/2": None,
-    "0/2/minmax": ((63, 2), np.float32),
-    "0/2/count": ((63,), np.uint32),
+    "0/2/minmax": ((63, 1, 2), np.float32),
+    "0/2/count": ((63, 1), np.uint32),
     "2": None,
-    "2/raw": ((3000,), np.float32),
+    "2/raw": ((3000, 1), np.float32),
     "2/1": None,
-    "2/1/minmax": ((750, 2), np.float32),
-    "2/1/mean": ((750,), np.float32),
-    "2/1/var": ((750,), np.float32),
-    "2/1/count": ((750,), np.uint32),
+    "2/1/minmax": ((750, 1, 2), np.float32),
+    "2/1/mean": ((750, 1), np.float32),
+    "2/1/var": ((750, 1), np.float32),
+    "2/1/count": ((750, 1), np.uint32),
     "5": None,
-    "5/raw": ((1024,), np.float32),
+    "5/raw": ((1024, 1), np.float32),
     "7": None,
-    "7/raw": ((0,), np.float32),
+    "7/raw": ((0, 1), np.float32),
     "9": None,
     "9/events": ((64,), np.int64),
     "9/labels": ((64,), np.uint16),
@@ -282,18 +282,18 @@ def test_odd_bundle_names_the_axes_of_every_channel_array(odd_bundle):
     }
     assert names.pop("index") is None
     assert names == {
-        "0/raw": ("time",),
-        "0/1/minmax": ("time", None),
-        "0/1/median": ("time",),
-        "0/2/minmax": ("time", None),
-        "0/2/count": ("time",),
-        "2/raw": ("time",),
-        "2/1/minmax": ("time", None),
-        "2/1/mean": ("time",),
-        "2/1/var": ("time",),
-        "2/1/count": ("time",),
-        "5/raw": ("time",),
-        "7/raw": ("time",),
+        "0/raw": ("time", "channel"),
+        "0/1/minmax": ("time", "channel", None),
+        "0/1/median": ("time", "channel"),
+        "0/2/minmax": ("time", "channel", None),
+        "0/2/count": ("time", "channel"),
+        "2/raw": ("time", "channel"),
+        "2/1/minmax": ("time", "channel", None),
+        "2/1/mean": ("time", "channel"),
+        "2/1/var": ("time", "channel"),
+        "2/1/count": ("time", "channel"),
+        "5/raw": ("time", "channel"),
+        "7/raw": ("time", "channel"),
         "9/events": ("event",),
         "9/labels": ("event",),
         "9/values": ("event",),
@@ -326,9 +326,9 @@ def test_odd_bundle_montages_group_carries_attributes_beside_tsz_only(
 @pytest.mark.parametrize(
     ("key", "present", "absent"),
     [
-        ("0", {"kind", "name", "rate_hz", "unit"}, {"id", "offset_us"}),
-        ("2", {"id", "offset_us"}, set()),
-        ("5", {"id", "offset_us"}, set()),
+        ("0", {"kind", "channels", "rate_hz"}, {"offset_us"}),
+        ("2", {"kind", "channels", "rate_hz", "offset_us"}, set()),
+        ("5", {"kind", "channels", "rate_hz", "offset_us"}, set()),
     ],
 )
 def test_odd_bundle_channel_attributes_hold_and_omit_the_listed_keys(
@@ -343,7 +343,8 @@ def test_odd_bundle_continuous_channels_hold_the_listed_attributes(
     odd_bundle,
 ):
     root = _open(odd_bundle)
-    assert _tsz(root["2"])["id"] == "two"
+    assert _tsz(root["0"])["channels"] == [{"name": "short", "unit": "uV"}]
+    assert _tsz(root["2"])["channels"][0]["id"] == "two"
     assert _tsz(root["2"])["offset_us"] == 0
     assert _tsz(root["5"])["offset_us"] == 2_000_000
     assert _tsz(root["7"])["rate_hz"] == 30_000.0
@@ -376,7 +377,7 @@ def test_odd_bundle_level_members_are_the_statistics_of_their_bins(
     channel = _open(odd_bundle)[key]
     bins = [
         samples[np.isfinite(samples)]
-        for samples in _bins(channel["raw"][:], 4**level)
+        for samples in _bins(channel["raw"][:, 0], 4**level)
     ]
 
     def over_finite(reduction, empty=np.nan):
@@ -392,7 +393,7 @@ def test_odd_bundle_level_members_are_the_statistics_of_their_bins(
         "count": over_finite(np.size, empty=0),
     }
     for member in members:
-        stored = channel[str(level)][member][:]
+        stored = channel[str(level)][member][:, 0]
         np.testing.assert_allclose(
             stored, reference[member].astype(stored.dtype), rtol=1e-6
         )
@@ -400,24 +401,24 @@ def test_odd_bundle_level_members_are_the_statistics_of_their_bins(
 
 def test_odd_bundle_last_bin_of_channel_0_is_short(odd_bundle):
     channel = _open(odd_bundle)["0"]
-    last = channel["raw"][1000]
-    assert channel["1"]["minmax"][250].tolist() == [last, last]
-    assert channel["1"]["median"][250] == last
-    assert channel["2"]["count"][62] == 1001 - 62 * 16
+    last = channel["raw"][1000, 0]
+    assert channel["1"]["minmax"][250, 0].tolist() == [last, last]
+    assert channel["1"]["median"][250, 0] == last
+    assert channel["2"]["count"][62, 0] == 1001 - 62 * 16
 
 
 def test_odd_bundle_nan_run_of_channel_0_empties_only_the_bins_it_covers(
     odd_bundle,
 ):
     channel = _open(odd_bundle)["0"]
-    raw = channel["raw"][:]
+    raw = channel["raw"][:, 0]
     start, stop = ODD_NAN_RUN
     assert np.flatnonzero(np.isnan(raw)).tolist() == list(range(start, stop))
-    level_1 = np.isnan(channel["1"]["minmax"][:]).any(axis=1)
+    level_1 = np.isnan(channel["1"]["minmax"][:, 0]).any(axis=1)
     assert np.flatnonzero(level_1).tolist() == list(range(25, 35))
-    level_2 = np.isnan(channel["2"]["minmax"][:]).any(axis=1)
+    level_2 = np.isnan(channel["2"]["minmax"][:, 0]).any(axis=1)
     assert np.flatnonzero(level_2).tolist() == [7]
-    assert channel["2"]["count"][5:10].tolist() == [16, 4, 0, 4, 16]
+    assert channel["2"]["count"][5:10, 0].tolist() == [16, 4, 0, 4, 16]
 
 
 def test_odd_bundle_channels_without_levels_hold_only_raw(odd_bundle):

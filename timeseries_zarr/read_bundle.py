@@ -17,7 +17,6 @@ from timeseries_zarr.attrs import parse_channel_kind, parse_version, tsz_fields
 from timeseries_zarr.constants import CHANNEL_KINDS
 from timeseries_zarr.read_continuous import (
     ContinuousChannel,
-    parse_continuous_channel,
     parse_continuous_group,
 )
 from timeseries_zarr.read_event import EventChannel, parse_event_channel
@@ -444,11 +443,7 @@ def _parse_channels(
     where = f"channel {index}"
     kind = parse_channel_kind(attributes, where)
     if kind == "continuous":
-        if _is_group(attributes, where):
-            return list(
-                parse_continuous_group(index, attributes, groups, arrays)
-            )
-        return [parse_continuous_channel(index, attributes, groups, arrays)]
+        return list(parse_continuous_group(index, attributes, groups, arrays))
     if kind == "event":
         return [
             parse_event_channel(
@@ -464,11 +459,6 @@ def _parse_channels(
         skip_file_prefixes=(_PACKAGE_DIRECTORY,),
     )
     return []
-
-
-def _is_group(attributes: Mapping[str, object], where: str) -> bool:
-    """Return whether a continuous channel group lists its channels."""
-    return "channels" in tsz_fields(attributes, where)
 
 
 def _check_spans(spans: Sequence[tuple[int, int]]) -> None:
@@ -491,9 +481,9 @@ def parse_bundle(root: ZarrGroup) -> Bundle:
     """Return the bundle that an open root group holds.
 
     A channel group is a top-level group whose name is a decimal number
-    without a leading zero. A continuous group that lists its channels holds
-    one channel for each entry, and its name is the index of the first. Any
-    other channel group holds one channel, and its name is its index. The
+    without a leading zero. A continuous group holds one channel for each entry
+    of its channels list, and its name is the index of the first. An event
+    channel group holds one channel, and its name is its index. The
     parser ignores every other top-level node. It skips a channel group of
     unknown kind with a UserWarning. It reads recording.json through the
     store of root.

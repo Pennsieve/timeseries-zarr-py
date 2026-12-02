@@ -3282,16 +3282,6 @@ def test_channel_array_of_a_rank_1_array_has_the_shape_of_the_array(tmp_path):
     assert_same(channel[7], np.asarray(array[7]))
 
 
-def test_channel_array_without_a_column_reads_every_axis_of_the_array(
-    channel_pair,
-):
-    array, values = channel_pair
-    channel = ChannelArray(array)
-    assert channel.shape == array.shape
-    assert_same(channel[10:20], values[10:20])
-    assert_same(channel[7], values[7])
-
-
 def test_channel_array_indexes_a_row_and_a_slice_of_rows(channel_pair):
     array, values = channel_pair
     channel = ChannelArray(array, 3)

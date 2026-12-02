@@ -16,7 +16,6 @@ from tests.test_bundle import (
 )
 from timeseries_zarr.attrs import (
     GroupChannelAttrs,
-    continuous_channel_attrs,
     continuous_group_attrs,
     event_channel_attrs,
     level_group_attrs,
@@ -517,14 +516,19 @@ def _level_statistics(samples, samples_per_bin):
 
 
 def _write_continuous(root, key, attrs, samples, levels, widths=None):
-    """Write continuous channel index with raw and the named level members.
+    """Write the continuous group key of one channel, from its raw samples.
 
     levels maps each level number to the names of the members it holds. widths
     lists the samples per bin of level 1, 2, and so on, and the default is
     DEFAULT_DECIMATION_FACTOR to the power of the level number.
     """
-    channel = create_group_with_attrs(root, str(key), attrs)
-    _write_rows(channel, RAW_KEY, samples, (TIME_DIMENSION,))
+    group = create_group_with_attrs(root, str(key), attrs)
+    _write_group_rows(
+        group,
+        RAW_KEY,
+        samples[:, np.newaxis],
+        (TIME_DIMENSION, CHANNEL_DIMENSION),
+    )
     rate_hz = attrs[TSZ_KEY]["rate_hz"]
     for level, members in levels.items():
         width = (
@@ -533,18 +537,25 @@ def _write_continuous(root, key, attrs, samples, levels, widths=None):
             else widths[level - 1]
         )
         statistics = _level_statistics(samples, width)
-        group = create_group_with_attrs(
-            channel,
+        level_group = create_group_with_attrs(
+            group,
             str(level),
             level_group_attrs(level_period_us(rate_hz, width)),
         )
         for member in members:
+            data = statistics[member][:, np.newaxis]
             dimensions = (
-                (TIME_DIMENSION, None)
+                (TIME_DIMENSION, CHANNEL_DIMENSION, None)
                 if member == MINMAX_KEY
-                else (TIME_DIMENSION,)
+                else (TIME_DIMENSION, CHANNEL_DIMENSION)
             )
-            _write_rows(group, member, statistics[member], dimensions)
+            _write_group_rows(level_group, member, data, dimensions)
+
+
+def single_group_attrs(name, channel_id, rate_hz, offset_us, provenance=None):
+    """Return the group attributes of a continuous group of one channel."""
+    channel = GroupChannelAttrs(name, channel_id, "uV", provenance)
+    return continuous_group_attrs(rate_hz, offset_us, [channel])
 
 
 def _write_marks(root):
@@ -650,9 +661,8 @@ def write_odd_bundle(path):
         {
             TSZ_KEY: {
                 "kind": "continuous",
-                "name": "short",
                 "rate_hz": ODD_RATE_HZ,
-                "unit": "uV",
+                "channels": [{"name": "short", "unit": "uV"}],
             }
         },
         short,
@@ -661,23 +671,21 @@ def write_odd_bundle(path):
     _write_continuous(
         root,
         2,
-        continuous_channel_attrs("full", "two", ODD_RATE_HZ, 0, "uV", None),
+        single_group_attrs("full", "two", ODD_RATE_HZ, 0),
         _odd_signal(3000, 2),
         {1: (MINMAX_KEY, MEAN_KEY, VAR_KEY, COUNT_KEY)},
     )
     _write_continuous(
         root,
         5,
-        continuous_channel_attrs(
-            "late", "five", ODD_RATE_HZ, ODD_OFFSET_US, "uV", None
-        ),
+        single_group_attrs("late", "five", ODD_RATE_HZ, ODD_OFFSET_US),
         _odd_signal(1024, 5),
         {},
     )
     _write_continuous(
         root,
         7,
-        continuous_channel_attrs("empty", "seven", 30_000.0, 0, "uV", None),
+        single_group_attrs("empty", "seven", 30_000.0, 0),
         np.zeros(0, dtype=np.float32),
         {},
     )
@@ -710,8 +718,8 @@ def _full_continuous(root):
     _write_continuous(
         root,
         0,
-        continuous_channel_attrs(
-            "runs", "zero", FULL_RATE_HZ, 0, "uV", {"software": "test"}
+        single_group_attrs(
+            "runs", "zero", FULL_RATE_HZ, 0, {"software": "test"}
         ),
         samples,
         {
@@ -730,7 +738,7 @@ def _full_continuous(root):
     _write_continuous(
         root,
         1,
-        continuous_channel_attrs("empty", "one", 30_000.0, 0, "uV", None),
+        single_group_attrs("empty", "one", 30_000.0, 0),
         np.zeros(0, dtype=np.float32),
         {},
     )
@@ -892,10 +900,10 @@ def _write_group_rows(group, name, data, dimension_names):
         write_region(array, start, data[start : start + ODD_SHARD_ROWS])
 
 
-def _write_group_levels(group, samples):
-    """Write the levels of GROUP_LEVELS for every column of samples."""
+def _write_group_levels(group, samples, levels):
+    """Write the levels, a map of number to member names, of every column."""
     rate_hz = FULL_RATE_HZ
-    for level, members in GROUP_LEVELS.items():
+    for level, members in levels.items():
         width = DEFAULT_DECIMATION_FACTOR**level
         statistics = [
             _level_statistics(samples[:, k], width)
@@ -916,15 +924,20 @@ def _write_group_levels(group, samples):
             _write_group_rows(level_group, member, data, dimensions)
 
 
-def _write_group(root, name, samples, objects, *, with_runs=False):
-    """Write the continuous group name of the columns of samples."""
+def _write_group(
+    root, name, samples, objects, *, with_runs=False, levels=GROUP_LEVELS
+):
+    """Write the continuous group name of the columns of samples.
+
+    levels maps each level number to the members it holds.
+    """
     group = create_group_with_attrs(
         root, str(name), continuous_group_attrs(FULL_RATE_HZ, 0, objects)
     )
     _write_group_rows(
         group, RAW_KEY, samples, (TIME_DIMENSION, CHANNEL_DIMENSION)
     )
-    _write_group_levels(group, samples)
+    _write_group_levels(group, samples, levels)
     if with_runs:
         runs = np.array(
             [
@@ -946,7 +959,7 @@ def write_group_bundle(
     channels=3,
     first=0,
     with_runs=False,
-    old_form=False,
+    plain=False,
     event_before=False,
     second=0,
 ):
@@ -958,8 +971,8 @@ def write_group_bundle(
     channels column. It is named first + channels and follows the group, which
     is named first. With event_before, marks is named first and the group is
     named first + 1. A second group of second channels, from group_samples
-    with first SECOND_SEED, follows both. With old_form, a continuous channel
-    in the rank-1 form follows everything. Returns path.
+    with first SECOND_SEED, follows both. With plain, a group of one channel
+    with level 1 only follows everything. Returns path.
     """
     root = open_group(path, root_attrs())
     name = first + 1 if event_before else first
@@ -989,18 +1002,16 @@ def write_group_bundle(
     _write_rows(
         marks,
         CHANNELS_KEY,
-        channels_rows(sets, last + int(old_form) - 1),
+        channels_rows(sets, last + int(plain) - 1),
         (EVENT_DIMENSION, None),
     )
-    if old_form:
-        _write_continuous(
+    if plain:
+        _write_group(
             root,
             last,
-            continuous_channel_attrs(
-                "plain", "plain-id", FULL_RATE_HZ, 0, "uV", None
-            ),
-            _odd_signal(FULL_SAMPLES, 99),
-            {1: (MINMAX_KEY, MEAN_KEY, VAR_KEY, COUNT_KEY)},
+            _odd_signal(FULL_SAMPLES, 99)[:, np.newaxis],
+            [GroupChannelAttrs("plain", "plain-id", "uV", None)],
+            levels={1: GROUP_LEVELS[1]},
         )
     consolidate(root)
     return path
