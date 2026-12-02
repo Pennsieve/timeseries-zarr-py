@@ -572,9 +572,15 @@ def parse_bundle(root: ZarrGroup) -> Bundle:
     Raises:
         ValueError: The root tsz.version is not a major.minor string with
             major version MAJOR_VERSION. Also raised when a channel group or
-            recording.json does not parse, or when a channel group starts
-            inside the channels of the group before it.
+            recording.json does not parse, when a channel group starts
+            inside the channels of the group before it, or when root has no
+            consolidated metadata.
     """
+    if root.metadata.consolidated_metadata is None:
+        raise ValueError(
+            f"{store_location(root)} has no consolidated metadata; a "
+            "complete bundle carries it in its root zarr.json"
+        )
     _, detached = split_documents(
         consolidated_documents(root), _is_continuous_group
     )

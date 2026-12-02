@@ -174,6 +174,14 @@ def test_parse_bundle_reads_a_root_that_open_root_opened(mixed_bundle):
     assert list(bundle.channels) == [0, 1, 2, 3, 4]
 
 
+def test_parse_bundle_rejects_a_root_without_consolidated_metadata(
+    mixed_bundle,
+):
+    root = zarr.open_group(mixed_bundle, mode="r", use_consolidated=False)
+    with pytest.raises(ValueError, match="no consolidated metadata"):
+        parse_bundle(root)
+
+
 def test_open_bundle_raises_file_not_found_for_a_missing_path(tmp_path):
     with pytest.raises(FileNotFoundError):
         open_bundle(tmp_path / "absent")
