@@ -20,6 +20,12 @@ from timeseries_zarr.types import ChunkShard, WriteOpts
 _CHECKSUM_BYTES = 4
 """Bytes of the checksum that ends a shard index."""
 
+_PENDING_SLOTS = 2
+"""Time slots of rows that a channel holds in the time layout."""
+
+_LEVEL_ROW_BYTES = 5 * FLOAT32_BYTES
+"""Bytes of one level row across the members: minmax, mean, var, and count."""
+
 _LONG_ARRAY_ROWS = 2**62
 """A length that fills every shard, so a sizing has its full shard width."""
 
@@ -302,22 +308,37 @@ def _index_bytes(sizing: ChunkShard) -> int:
     return chunks * SHARD_INDEX_ENTRY_BYTES
 
 
-def channel_writer_bytes(opts: WriteOpts) -> int:
+def channel_writer_bytes(opts: WriteOpts, rate_hz: float | None = None) -> int:
     """Return the bytes of memory that the writer of one channel holds.
 
-    The estimate covers the state that lives as long as the channel: the
-    partial chunk of raw with its shard index, for each of the opts.level_cap
-    continuous levels the pending statistics of one chunk with the shard index
-    of minmax, and CHANNEL_APPEND_BYTES of encoded chunks that wait to be
-    written. It does not depend on the length of the channel.
-    The window and the output of the chunks in flight are not part of it.
+    In the channel layout the estimate covers the state that lives as long as
+    the channel: the partial chunk of raw with its shard index, for each of
+    the opts.level_cap continuous levels the pending statistics of one chunk
+    with the shard index of minmax, and CHANNEL_APPEND_BYTES of encoded chunks
+    that wait to be written.
+
+    In the time layout the channels of a group share the shard index and the
+    encoded chunks, and each channel holds the rows of up to two time slots
+    of every array. The estimate covers those rows and the pending statistics
+    of each level. It does not depend on the number of channels.
+
+    The estimate does not depend on the length of the channel. The window and
+    the output of the chunks in flight are not part of it.
 
     Args:
         opts: The write settings.
+        rate_hz: The sample rate of the channel. The time layout needs it
+            for the rows of a raw chunk unless opts.inner_len is set.
 
     Returns:
         The estimate in bytes.
+
+    Raises:
+        ValueError: If the layout is time, opts.inner_len is None, and rate_hz
+            is None.
     """
+    if opts.layout == "time":
+        return _time_writer_bytes(opts, rate_hz)
     raw = raw_sizing(_LONG_ARRAY_ROWS, opts.inner_rows, opts.target_shard_bytes)
     level = level_sizing(
         _LONG_ARRAY_ROWS, opts.inner_rows, opts.target_shard_bytes
@@ -328,4 +349,23 @@ def channel_writer_bytes(opts: WriteOpts) -> int:
         + _index_bytes(raw)
         + opts.level_cap * per_level
         + CHANNEL_APPEND_BYTES
+    )
+
+
+def _time_writer_bytes(opts: WriteOpts, rate_hz: float | None) -> int:
+    """Return the bytes that the writer of one channel holds in the time layout.
+
+    Raises:
+        ValueError: If opts.inner_len and rate_hz are both None.
+    """
+    if rate_hz is None and opts.inner_len is None:
+        raise ValueError(
+            "rate_hz is required for the time layout when inner_len is None"
+        )
+    raw_rows = opts.raw_rows(0.0 if rate_hz is None else rate_hz)
+    per_level = opts.inner_rows * (
+        STATISTIC_ROW_BYTES + _PENDING_SLOTS * _LEVEL_ROW_BYTES
+    )
+    return (
+        _PENDING_SLOTS * raw_rows * FLOAT32_BYTES + opts.level_cap * per_level
     )

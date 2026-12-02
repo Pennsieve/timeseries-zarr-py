@@ -350,6 +350,44 @@ def test_channel_writer_bytes_does_not_depend_on_write_var_or_workers():
     assert channel_writer_bytes(WriteOpts(max_workers=3)) == base
 
 
+def test_channel_writer_bytes_of_the_time_layout_counts_two_slots_of_rows():
+    opts = WriteOpts(layout="time", inner_len=100, max_levels=2)
+    assert channel_writer_bytes(opts) == 2 * 100 * 4 + 2 * 100 * (40 + 2 * 20)
+
+
+def test_channel_writer_bytes_of_the_time_layout_follows_the_raw_chunk_rate():
+    opts = WriteOpts(layout="time", max_levels=0)
+    assert channel_writer_bytes(opts, 100.0) == 2 * 200 * 4
+    assert channel_writer_bytes(opts, 30000.0) == 2 * 60000 * 4
+
+
+def test_channel_writer_bytes_of_the_time_layout_counts_the_level_cap():
+    opts = WriteOpts(layout="time", inner_len=10, max_levels=0)
+    one = WriteOpts(layout="time", inner_len=10, max_levels=3)
+    assert channel_writer_bytes(one) - channel_writer_bytes(opts) == (
+        3 * 10 * (40 + 2 * 20)
+    )
+
+
+def test_channel_writer_bytes_of_the_time_layout_needs_a_rate_or_inner_len():
+    with pytest.raises(ValueError, match="rate_hz is required"):
+        channel_writer_bytes(WriteOpts(layout="time"))
+
+
+def test_channel_writer_bytes_of_the_time_layout_ignores_shards_and_var():
+    base = channel_writer_bytes(WriteOpts(layout="time"), 1000.0)
+    other = WriteOpts(
+        layout="time", write_var=True, target_shard_bytes=1, max_workers=3
+    )
+    assert channel_writer_bytes(other, 1000.0) == base
+
+
+def test_channel_writer_bytes_of_the_channel_layout_ignores_the_rate():
+    assert channel_writer_bytes(WriteOpts(), 30000.0) == channel_writer_bytes(
+        WriteOpts()
+    )
+
+
 def _index_bytes_of(sizing: ChunkShard) -> int:
     chunks = 1
     for chunk, shard in zip(sizing.chunk_shape, sizing.shard_shape):
