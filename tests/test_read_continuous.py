@@ -197,6 +197,34 @@ def test_levels_is_a_read_only_mapping_in_level_order(odd_bundle):
         channel.levels[3] = channel.levels[1]
 
 
+def test_levels_mapping_answers_membership_and_missing_numbers(odd_bundle):
+    levels = _channel(odd_bundle, 0).levels
+    assert len(levels) == 2
+    assert 2 in levels
+    assert 0 not in levels
+    assert 3 not in levels
+    assert True not in levels
+    assert "1" not in levels
+    with pytest.raises(KeyError):
+        levels[3]
+
+
+def test_a_level_builds_on_first_access_and_is_kept(odd_bundle, monkeypatch):
+    built = []
+    real = read_continuous.ChannelArray
+    monkeypatch.setattr(
+        read_continuous,
+        "ChannelArray",
+        lambda *args: built.append(args) or real(*args),
+    )
+    levels = _channel(odd_bundle, 0).levels
+    assert [args[0].path for args in built] == ["0/raw"]
+    first = levels[1]
+    assert levels[1] is first
+    assert {args[0].path for args in built} >= {"0/1/minmax"}
+    assert not [args for args in built if args[0].path.startswith("0/2/")]
+
+
 def test_records_are_frozen(odd_bundle):
     channel = _channel(odd_bundle, 0)
     samples = channel.read(0, 10_000)

@@ -6,10 +6,9 @@ or whole bins.
 """
 
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, SupportsIndex, overload
 
 import numpy as np
@@ -1085,13 +1084,49 @@ def _parse_levels(
     return levels
 
 
-def _column_levels(
-    levels: list[_LevelArrays], column: int
-) -> Mapping[int, Level]:
-    """Return the levels of the channel at column, keyed by level number."""
-    return MappingProxyType(
-        {level.number: level.for_column(column) for level in levels}
-    )
+class _ColumnLevels(Mapping[int, Level]):
+    """The levels of one channel, keyed by level number in level order.
+
+    A Level builds on first access and is kept, so a group of many channels
+    builds no Level until a read asks for it.
+    """
+
+    __slots__ = ("_arrays", "_built", "_column")
+
+    def __init__(self, arrays: Sequence[_LevelArrays], column: int) -> None:
+        self._arrays = arrays
+        self._column = column
+        self._built: dict[int, Level] = {}
+
+    def __getitem__(self, number: int) -> Level:
+        """Return level number, or raise KeyError."""
+        level = self._built.get(number)
+        if level is None:
+            if number not in self:
+                raise KeyError(number)
+            level = self._arrays[number - 1].for_column(self._column)
+            self._built[number] = level
+        return level
+
+    def __contains__(self, number: object) -> bool:
+        """Whether the channel has level number."""
+        return (
+            isinstance(number, int)
+            and not isinstance(number, bool)
+            and 1 <= number <= len(self._arrays)
+        )
+
+    def __iter__(self) -> Iterator[int]:
+        """Yield the level numbers in level order."""
+        return iter(range(1, len(self._arrays) + 1))
+
+    def __len__(self) -> int:
+        """Return the number of levels."""
+        return len(self._arrays)
+
+    def __repr__(self) -> str:
+        """Return the numbers of the levels."""
+        return f"{type(self).__name__}({list(self)})"
 
 
 def parse_continuous_group(
@@ -1145,7 +1180,7 @@ def parse_continuous_group(
             offset_us=fields.offset_us,
             provenance=channel.provenance,
             raw=ChannelArray(raw, column),
-            levels=_column_levels(levels, column),
+            levels=_ColumnLevels(levels, column),
             runs_array=runs_array,
             _runs_cache=shared_cache,
         )
